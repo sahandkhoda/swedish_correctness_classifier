@@ -1,4 +1,3 @@
-
 """
 Train a Swedish grammaticality scoring model.
 
@@ -6,17 +5,18 @@ The model predicts a continuous score between 0 and 1:
     0 = grammatically incorrect
     1 = grammatically correct
 
-A pretrained Transformer is fine-tuned with a regression head to
-predict the grammaticality score of each sentence. The approach 
-consists of two main components:
+The training pipeline consists of two components:
 
-1. ModernBERT:
-   Converts Swedish text into numerical embeddings.
+1.  ModernBERT:
+    Converts Swedish text into numerical embeddings.
 
-2. Support Vector Regression (SVR):
-   Learns to predict grammaticality scores from those embeddings.
+2.  Support Vector Regression (SVR):
+    Learns to predict grammaticality scores from those embeddings.
 
-The final trained regression pipeline is saved as svr.joblib.
+ModernBERT is used as a feature extractor. Its pretrained weights
+are not fine-tuned during SVR training.
+
+The trained regression pipeline is saved as svr.joblib_baseline.
 """
 
 # ============================================================
@@ -245,7 +245,7 @@ regressor.fit(X, y)
 #
 # ModernBERT is loaded separately in predict.py.
 
-joblib.dump(regressor, "svr.joblib")
+joblib.dump(regressor, "svr.joblib_baseline")
 
 
 # ============================================================
@@ -255,4 +255,4 @@ joblib.dump(regressor, "svr.joblib")
 # Print a confirmation that training has finished.
 # This also makes it easy to verify how many examples were used.
 
-print(f"Trained on {len(rows)} examples and saved svr.joblib")
+print(f"Trained on {len(rows)} examples and saved svr.joblib_baseline")
