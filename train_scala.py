@@ -16,6 +16,18 @@ Only the SVR regression model and its scaler are trained.
 Corruption type is retained for dataset analysis, but is NOT
 provided to the model as an input feature. At prediction time,
 the corruption type of an unseen sentence is unknown.
+
+
+=======================================================
+                 SCALA VALIDATION
+=======================================================
+
+SPEARMAN    : 0.5662
+ROC_AUC     : 0.8267
+MAE         : 0.3268
+RMSE        : 0.4118
+
+=======================================================
 """
 
 # ============================================================
@@ -41,9 +53,9 @@ from sklearn.metrics import (   # metrics for model evaluation
 
 from transformers import set_seed   # random seed for reproducibility
 
-from predict import (   # load ModernBERT and extract embeddings
-    load_encoder,       # load the ModernBERT tokenizer and encoder
-    embed               # extract embeddings for a list of sentences
+from predict_scala import ( # load ModernBERT and extract embeddings
+    load_encoder,           # load the ModernBERT tokenizer and encoder
+    embed                   # extract embeddings for a list of sentences
 )
 
 
@@ -185,7 +197,7 @@ def load_data(path):
     # ----------------------------------------------------
     # Validate each row (example) in the DataFrame.
     # ----------------------------------------------------
-    
+
     rows = []
 
     # Track corruption types for dataset analysis.
@@ -195,6 +207,7 @@ def load_data(path):
     for index, row in dataframe.iterrows():
 
         row_number = index + 1
+
 
         # ----------------------------------------------------
         # Validate sentence
@@ -207,8 +220,9 @@ def load_data(path):
                 f"Invalid or empty sentence at row {row_number}."
             )
 
-        # Remove leading and trailing whitespace from the sentence.
+        # Remove leading and trailing whitespaces.
         sentence = sentence.strip()
+
 
         # ----------------------------------------------------
         # Validate grammaticality label
@@ -221,10 +235,11 @@ def load_data(path):
                 f"Invalid label at row {row_number}: {label}"
             )
 
-        # Remove leading and trailing whitespace from the sentence.
-        # Convert the label to lowercase for consistency.
+        # Remove leading and trailing whitespaces.
+        # Convert to lowercase for consistency.
         label = label.strip().lower()
 
+        # Check that the label is one of the expected values.
         if label not in LABEL_TO_SCORE:
             raise ValueError(
                 f"Unknown label '{label}' at row {row_number}."
@@ -232,6 +247,7 @@ def load_data(path):
 
         # Convert the categorical label into a numerical score.
         score = LABEL_TO_SCORE[label]
+
 
         # ----------------------------------------------------
         # Read corruption metadata
@@ -241,30 +257,32 @@ def load_data(path):
         # Missing values are therefore expected and valid.
         corruption_type = row.get("corruption_type", None)
 
+        # Handle missing or empty corruption_type values.
         if pd.isna(corruption_type):
             corruption_type = None
 
         elif isinstance(corruption_type, str):
+            # Remove leading and trailing whitespaces.
             corruption_type = corruption_type.strip()
 
+            # If it is empty after stripping, set it to None.
             if not corruption_type:
                 corruption_type = None
-
         else:
             raise ValueError(
                 f"Invalid corruption_type at row {row_number}."
             )
 
-        # Count corruption types for analysis.
         # Missing values are recorded as 'None'.
-        corruption_name = (
+        corruption_array = (
             corruption_type
             if corruption_type is not None
             else "None"
         )
 
-        corruption_counts[corruption_name] = (
-            corruption_counts.get(corruption_name, 0) + 1
+        # Count corruption types for analysis.
+        corruption_counts[corruption_array] = (
+            corruption_counts.get(corruption_array, 0) + 1
         )
 
         # Store a consistent internal representation.
@@ -275,11 +293,13 @@ def load_data(path):
             "corruption_type": corruption_type
         })
 
+    # Ensure that the dataset contains enough examples.
     if len(rows) < 10:
         raise ValueError(
             f"Only {len(rows)} valid examples were found. "
             "At least 10 examples are required."
         )
+    
 
     # --------------------------------------------------------
     # Dataset statistics

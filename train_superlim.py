@@ -1,27 +1,22 @@
+
 """
-Train a Swedish grammaticality scoring model using Dalaj-GED-SuperLim.
+Swedish Grammaticality Scoring - Dalaj-GED-SuperLim
 
-The model predicts a continuous score between 0 and 1:
+Training pipeline:
+    1. Load the official SuperLim training and development JSONL files.
+    2. Validate sentences, labels and metadata.
+    3. Convert labels into numerical grammaticality scores.
+    4. Extract sentence embeddings using ModernBERT.
+    5. Train an SVR regression model.
+    6. Evaluate on the official development set.
+    7. Save the complete regression pipeline.
 
-    0 = grammatically incorrect
-    1 = grammatically correct
+The ModernBERT encoder is used as a frozen feature extractor.
+Only StandardScaler and SVR are fitted.
 
-The original dataset contains binary grammaticality labels:
-    "incorrect" -> 0.0
-    "correct"   -> 1.0
-
-The training pipeline consists of two components:
-
-1. ModernBERT:
-   Converts Swedish sentences into numerical embeddings.
-
-2. Support Vector Regression (SVR):
-   Learns to predict grammaticality scores from those embeddings.
-
-ModernBERT is used as a feature extractor. Its pretrained weights
-are not fine-tuned during SVR training.
-
-The trained regression pipeline is saved as svr_superlim.joblib.
+Labels:
+    incorrect -> 0.0
+    correct   -> 1.0
 """
 
 # ============================================================
@@ -30,26 +25,29 @@ The trained regression pipeline is saved as svr_superlim.joblib.
 
 from pathlib import Path    # file and directory path handling
 import numpy as np          # numerical operations and array handling
-import joblib               # save and load trained models
-import json                 # load and parse JSON data
+import json
 
-from scipy.stats import spearmanr   # spearman rank correlation evaluation
+import joblib
 
-from sklearn.model_selection import train_test_split    # split data into training and validation sets
-from sklearn.pipeline import make_pipeline              # create a machine learning pipeline
-from sklearn.preprocessing import StandardScaler        # standardize features
-from sklearn.svm import SVR                             # support vector regression model
-from sklearn.metrics import (   # metrics for model evaluation
-    mean_absolute_error,        # mean absolute error
-    mean_squared_error,         # mean squared error
-    roc_auc_score               # roc area under the curve
+from scipy.stats import spearmanr
+
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVR
+
+from sklearn.metrics import (
+    roc_auc_score,
+    mean_absolute_error,
+    mean_squared_error,
+    accuracy_score,
+    fbeta_score,
 )
 
-from transformers import set_seed   # random seed for reproducibility
+from transformers import set_seed
 
-from predict import (   # load ModernBERT and extract embeddings
-    load_encoder,       # load the ModernBERT tokenizer and encoder
-    embed               # extract embeddings for a list of sentences
+from predict_superlim import (
+    load_encoder,
+    embed,
 )
 
 
@@ -57,313 +55,540 @@ from predict import (   # load ModernBERT and extract embeddings
 # 2. CONFIGURATION
 # ============================================================
 
-# The training dataset is a JSONL file where each line is a JSON object
-# representing a single training example. Each example contains:
-# - "text": The Swedish sentence to evaluate.
-# - "score": A continuous score between 0 and 1 indicating grammaticality.
-# - "label": A categorical label ("good" or "poor") for the sentence.
-# - "group": A group identifier to prevent data leakage.
-#
-# Download the ScaLa dataset (Swedish) from: 
-#   https://sprakbanken.se/en/resources/dalaj-ged-superlim?.com
-
-# Resolve paths relative to this script rather than the
-# directory from which Python happens to be executed.
 ROOT_DIR = Path(__file__).resolve().parent
 
-# ScaLA provides separate training and validation Parquet files.
-TRAIN_FILE = ROOT_DIR / "data" / "dalaj-ged-superlim" / "dalaj-ged-superlim_train.jsonl"
-VALIDATION_FILE = ROOT_DIR / "data" / "dalaj-ged-superlim" / "dalaj-ged-superlim_val.jsonl"
+DATA_DIR = ROOT_DIR / "data" / "dalaj-ged-superlim"
 
-# Fallback training file if the regular training file is absent.
-FULL_TRAIN_FILE = ROOT_DIR / "data" / "dalaj-ged-superlim" / "dalaj-ged-superlim_full_train.jsonl"
+TRAIN_FILE = DATA_DIR / "dalaj-ged-superlim_train.jsonl"
 
-# Save the trained regression pipeline.
+DEV_FILE = DATA_DIR / "dalaj-ged-superlim_dev.jsonl"
+
 OUTPUT_FILE = ROOT_DIR / "svr.joblib_superlim"
 
 # Reproducibility.
 SEED = 42
 
-# The proportion of the dataset to use for validation.
-# OBS! Used only if no official validation file is available.
-VALIDATION_SIZE = 0.2       # 20% of the data is used for validation
-
-# SVR regularization parameter.
-# A higher value means less regularization, 
-# allowing the model to fit the training data more closely.
+# SVR configuration.
 SVR_C = 1.0
+SVR_EPSILON = 0.1
 
-# Binary classification threshold for ROC-AUC evaluation.
+# Numerical threshold for converting predicted scores
+# into correct/incorrect classifications.
 SCORE_THRESHOLD = 0.5
+
+# Embedding extraction configuration.
+BATCH_SIZE = 16
+
+
+# SuperLim label mapping.
+LABEL_TO_SCORE = {
+    "incorrect": 0.0,
+    "correct": 1.0,
+}
 
 
 # ============================================================
 # 3. REPRODUCIBILITY
 # ============================================================
 
-# Set a fixed random seed to make experiments reproducible.
 set_seed(SEED)
 
 
 # ============================================================
-# 4. LOAD AND VALIDATE TRAINING DATA
+# 4. LOAD AND VALIDATE SUPERLIM DATA
 # ============================================================
 
 def load_data(path):
-    """Load and validate the Dalaj-GED-SuperLim JSONL dataset."""
+    """
+    Load and validate a Dalaj-GED-SuperLim JSONL file.
 
-    # Dataset labels mapped to numerical grammaticality scores.
-        #   correct sentence   ==> label=correct   ==> 1.0.
-        #   incorrect sentence ==> label=incorrect ==> 0.0.
-    # This is a binary scoring approach because the dataset does 
-    # not provide continuous grammaticality scores.
-    LABEL_TO_SCORE = {
-        "incorrect": 0.0,
-        "correct": 1.0
-    }
+    Expected fields:
+        sentence: Swedish sentence
+        label: correct / incorrect
+        meta: optional annotation metadata
 
+    Metadata is retained for analysis but is not
+    used as a model input.
 
-    # Each line in the JSONL file represents one training example.
+    Returns:
+        List of dictionaries containing:
+            text
+            label
+            score
+            meta
+    """
+
+    path = Path(path)
+
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Dataset file not found: {path}"
+        )
+
+    print(f"\nLoading dataset: {path.name}")
+
     rows = []
 
+    with open(path, "r", encoding="utf-8") as file:
 
-    # Open the file and read it line by line to avoid loading the entire
-    # dataset into memory at once, which is important for large datasets.
-    with open(path, encoding="utf-8") as file:
+        for line_number, line in enumerate(file, start=1):
 
-        for line_number, line in enumerate(file, 1):
-
-            # Skip empty lines.
             if not line.strip():
                 continue
 
-            # Load the JSON data and handle any parsing errors gracefully.
             try:
                 row = json.loads(line)
+
             except json.JSONDecodeError as error:
                 raise ValueError(
-                    f"Invalid JSON on line {line_number}."
+                    f"Invalid JSON at line {line_number} "
+                    f"in {path.name}."
                 ) from error
 
-
-            # Check that all required fields are present.
-            required_fields = ("sentence", "label")
-
-            if not all(field in row for field in required_fields):
+            if not isinstance(row, dict):
                 raise ValueError(
-                    f"Missing required field on line {line_number}."
+                    f"Expected a JSON object at line {line_number}."
                 )
-            
 
-            # Validate the sentence.
-            sentence = row["sentence"]
+            # ------------------------------------------------
+            # Validate sentence
+            # ------------------------------------------------
 
-            # Make sure the sentence contains valid text.
+            sentence = row.get("sentence")
+
             if not isinstance(sentence, str) or not sentence.strip():
                 raise ValueError(
-                    f"Invalid sentence on line {line_number}."
+                    f"Missing or invalid sentence at line {line_number}."
                 )
 
-            # Validate the categorical label.
-            label = row["label"]
+            sentence = sentence.strip()
+
+            # ------------------------------------------------
+            # Validate grammaticality label
+            # ------------------------------------------------
+
+            label = row.get("label")
+
+            if not isinstance(label, str):
+                raise ValueError(
+                    f"Invalid label at line {line_number}."
+                )
+
+            label = label.strip().lower()
 
             if label not in LABEL_TO_SCORE:
                 raise ValueError(
-                    f"Invalid label '{label}' on line {line_number}."
+                    f"Unknown label '{label}' at line {line_number}."
                 )
 
+            # ------------------------------------------------
+            # Read metadata
+            # ------------------------------------------------
 
-            # Convert the categorical label into a numerical score.
-            score = LABEL_TO_SCORE[label]
+            # Metadata is optional for the model.
+            # It contains error annotations and learner information.
+            meta = row.get("meta", {})
 
+            if meta is None:
+                meta = {}
 
-            # Store the data using the field names expected
-            # by the remaining training pipeline.
+            if not isinstance(meta, dict):
+                raise ValueError(
+                    f"Invalid metadata at line {line_number}."
+                )
+
+            # ------------------------------------------------
+            # Store normalized representation
+            # ------------------------------------------------
+
             rows.append({
-                "text": sentence.strip(),
+                "text": sentence,
                 "label": label,
-                "score": score
+                "score": LABEL_TO_SCORE[label],
+                "meta": meta,
             })
 
-    # Ensure that the dataset contains enough examples.
-    if len(rows) < 10:
-        raise ValueError("At least 10 labelled examples are required.")
+    if not rows:
+        raise ValueError(
+            f"No valid examples found in {path}."
+        )
 
-    print(f"Loaded {len(rows)} training examples.")
-    print(f"Correct: {sum(row['label'] == 'correct' for row in rows)}")
-    print(f"Incorrect: {sum(row['label'] == 'incorrect' for row in rows)}")
+    labels = [row["label"] for row in rows]
+
+    correct = labels.count("correct")
+    incorrect = labels.count("incorrect")
+
+    print(f"Loaded examples: {len(rows)}")
+    print(f"Correct: {correct}")
+    print(f"Incorrect: {incorrect}")
 
     return rows
 
 
 # ============================================================
-# 5. SPLIT TRAINING AND VALIDATION DATA
+# 5. VALIDATE TRAINING AND DEVELOPMENT SPLITS
 # ============================================================
 
-def split_data(rows):
+def validate_splits(train_rows, dev_rows):
     """
-    Split the dataset into training and validation sets.
+    Validate the official training and development splits.
 
-    Stratification preserves the approximate proportion
-    of correct and incorrect sentences in both sets.
+    The official development set is used directly.
+    We do not randomly split the training data.
+
+    SuperLim does not provide a stable example ID or
+    group identifier in the supplied JSONL records.
     """
 
-    # Extract the categorical labels for stratification.
-    labels = [row["label"] for row in rows]
+    if len(train_rows) < 10:
+        raise ValueError(
+            "The training dataset contains too few examples."
+        )
 
-    # Split the examples while preserving label distribution.
-    train_rows, valid_rows = train_test_split(
-        rows,
-        test_size=VALIDATION_SIZE,
-        random_state=SEED,
-        stratify=labels
-    )
+    if len(dev_rows) < 2:
+        raise ValueError(
+            "The development dataset contains too few examples."
+        )
 
-    print(f"Training examples: {len(train_rows)}")
-    print(f"Validation examples: {len(valid_rows)}")
+    for split_name, rows in (
+        ("training", train_rows),
+        ("development", dev_rows),
+    ):
 
-    return train_rows, valid_rows
+        unique_labels = {
+            row["label"] for row in rows
+        }
+
+        if len(unique_labels) < 2:
+            raise ValueError(
+                f"The {split_name} dataset must contain "
+                "both correct and incorrect examples."
+            )
+
+    print("\nOfficial dataset splits:")
+    print(f"Training:    {len(train_rows)}")
+    print(f"Development: {len(dev_rows)}")
 
 
 # ============================================================
 # 6. LOAD PRETRAINED MODERNBERT
 # ============================================================
 
-# Load the pretrained ModernBERT tokenizer and encoder.
-#
-# The tokenizer converts sentences into tokens, while the encoder
-# processes them and generates contextual representations.
-#
-# ModernBERT is used only for feature extraction. Its weights
-# remain unchanged during the SVR training process.
-
-tok, model = load_encoder()
-
-
-# ============================================================
-# 7. EXTRACT TEXT EMBEDDINGS
-# ============================================================
-
 def extract_embeddings(rows, tokenizer, encoder):
-    """Convert sentences into numerical embeddings."""
+    """
+    Convert sentences into ModernBERT embeddings.
 
-    # Extract the sentences from the dataset.
-    texts = [row["text"] for row in rows]
+    Uses the same embedding implementation as prediction.
+    """
 
-    # The embed function handles tokenization, model inference
-    # and pooling to produce one fixed-size vector per sentence.
-    return embed(texts, tokenizer, encoder)
+    texts = [
+        row["text"] for row in rows
+    ]
+
+    return embed(
+        texts,
+        tokenizer,
+        encoder,
+        batch_size=BATCH_SIZE,
+    )
 
 
 # ============================================================
-# 8. EVALUATE MODEL PERFORMANCE
+# 7. CALCULATE EVALUATION METRICS
 # ============================================================
 
-def evaluate_model(model, X, y):
-    """Calculate regression and ranking performance metrics."""
+def calculate_metrics(y_true, predictions):
+    """
+    Calculate regression, ranking and classification metrics.
 
-    # Generate predicted grammaticality scores.
-    predictions = model.predict(X)
+    The reference labels are binary:
+        0 = incorrect
+        1 = correct
+    """
 
-    # Keep predictions within the required [0, 1] range.
-    predictions = np.clip(predictions, 0, 1)
+    y_true = np.asarray(y_true, dtype=float)
 
-    # Spearman measures how well the model ranks sentences
-    # compared with their reference grammaticality scores.
-    correlation = spearmanr(y, predictions).statistic
+    predictions = np.asarray(
+        predictions,
+        dtype=float
+    )
 
-    # Convert numerical targets into binary categories.
-    # The dataset uses 0.0 for incorrect and 1.0 for correct.
-    binary_targets = y >= SCORE_THRESHOLD
+    predictions = np.clip(
+        predictions,
+        0.0,
+        1.0
+    )
 
-    # ROC-AUC requires examples from both classes.
-    if len(np.unique(binary_targets)) == 2:
-        auc = roc_auc_score(binary_targets, predictions)
+    # Convert regression scores into binary predictions.
+    predicted_labels = (
+        predictions >= SCORE_THRESHOLD
+    ).astype(int)
+
+    reference_labels = y_true.astype(int)
+
+    # --------------------------------------------------------
+    # Ranking metrics
+    # --------------------------------------------------------
+
+    spearman = spearmanr(
+        y_true,
+        predictions
+    ).statistic
+
+    # --------------------------------------------------------
+    # ROC-AUC
+    # --------------------------------------------------------
+
+    if len(np.unique(reference_labels)) == 2:
+
+        auc = roc_auc_score(
+            reference_labels,
+            predictions
+        )
+
     else:
         auc = float("nan")
 
-    # Calculate the average absolute prediction error.
-    mae = mean_absolute_error(y, predictions)
+    # --------------------------------------------------------
+    # Regression metrics
+    # --------------------------------------------------------
 
-    # Calculate the square root of the mean squared error.
-    rmse = np.sqrt(mean_squared_error(y, predictions))
+    mae = mean_absolute_error(
+        y_true,
+        predictions
+    )
+
+    rmse = np.sqrt(
+        mean_squared_error(
+            y_true,
+            predictions
+        )
+    )
+
+    # --------------------------------------------------------
+    # Classification metrics
+    # --------------------------------------------------------
+
+    accuracy = accuracy_score(
+        reference_labels,
+        predicted_labels
+    )
+
+    f05 = fbeta_score(
+        reference_labels,
+        predicted_labels,
+        beta=0.5,
+        zero_division=0,
+    )
+
+    # Nominal Krippendorff's Alpha for two sets of
+    # categorical annotations: reference and prediction.
+    alpha = calculate_krippendorff_alpha(
+        reference_labels,
+        predicted_labels
+    )
 
     return {
-        "spearman": correlation,
+        "spearman": spearman,
         "roc_auc": auc,
         "mae": mae,
-        "rmse": rmse
+        "rmse": rmse,
+        "accuracy": accuracy,
+        "f0.5": f05,
+        "krippendorff_alpha": alpha,
     }
 
 
 # ============================================================
-# 9. TRAIN THE SVR MODEL
+# 8. KRIPPENDORFF'S ALPHA
+# ============================================================
+
+def calculate_krippendorff_alpha(reference, predicted):
+    """
+    Calculate nominal Krippendorff's Alpha for two
+    categorical annotations per example.
+
+    This implementation does not require an additional package.
+    """
+
+    reference = np.asarray(reference, dtype=int)
+    predicted = np.asarray(predicted, dtype=int)
+
+    if len(reference) != len(predicted):
+        raise ValueError(
+            "Reference and prediction lengths do not match."
+        )
+
+    n = len(reference)
+
+    if n < 2:
+        return float("nan")
+
+    # Observed disagreement between the two annotations.
+    observed_disagreement = np.mean(
+        reference != predicted
+    )
+
+    # Pool both sets of annotations.
+    combined = np.concatenate([
+        reference,
+        predicted
+    ])
+
+    categories, counts = np.unique(
+        combined,
+        return_counts=True
+    )
+
+    total = len(combined)
+
+    # Expected disagreement by chance.
+    expected_disagreement = sum(
+        count * (total - count)
+        for count in counts
+    ) / (total * (total - 1))
+
+    if expected_disagreement == 0:
+        return float("nan")
+
+    return (
+        1.0 -
+        observed_disagreement / expected_disagreement
+    )
+
+
+# ============================================================
+# 9. TRAIN SVR MODEL
 # ============================================================
 
 def train():
 
-    # Load and validate the complete dataset.
-    rows = load_data(TRAIN_FILE)
+    # --------------------------------------------------------
+    # Load official datasets
+    # --------------------------------------------------------
 
-    # Separate the examples into training and validation sets.
-    train_rows, valid_rows = split_data(rows)
+    train_rows = load_data(TRAIN_FILE)
 
-    # Extract embeddings separately for each split.
-    #
-    # This ensures that validation examples are not used when
-    # fitting the SVR model or its feature scaler.
-    print("\nExtracting training embeddings...")
+    dev_rows = load_data(DEV_FILE)
 
-    X_train = extract_embeddings(train_rows, tok, model)
-
-    print("Extracting validation embeddings...")
-
-    X_valid = extract_embeddings(valid_rows, tok, model)
-
-    # Extract the corresponding target grammaticality scores.
-    y_train = np.array([row["score"] for row in train_rows])
-    y_valid = np.array([row["score"] for row in valid_rows])
-
-    print(f"\nEmbedding shape: {X_train.shape}")
-
-    # Build a regression pipeline consisting of:
-    #
-    # 1. StandardScaler:
-    #    Standardizes embedding features before regression.
-    #
-    # 2. SVR:
-    #    Learns the relationship between embeddings and
-    #    grammaticality scores.
-    #
-    # Keeping both steps in one pipeline ensures that the same
-    # preprocessing is applied during training and prediction.
-    regressor = make_pipeline(
-        StandardScaler(),
-        SVR(C=SVR_C)
+    validate_splits(
+        train_rows,
+        dev_rows
     )
 
-    # Train the regression model using training embeddings only.
-    regressor.fit(X_train, y_train)
+    # --------------------------------------------------------
+    # Load ModernBERT
+    # --------------------------------------------------------
 
-    # Evaluate performance on previously unseen validation groups.
-    metrics = evaluate_model(regressor, X_valid, y_valid)
+    print("\nLoading pretrained ModernBERT...")
 
-    # Display the validation results.
-    print("\nValidation results:")
+    tokenizer, encoder = load_encoder()
+
+    # --------------------------------------------------------
+    # Extract training embeddings
+    # --------------------------------------------------------
+
+    print("\nExtracting training embeddings...")
+
+    X_train = extract_embeddings(
+        train_rows,
+        tokenizer,
+        encoder
+    )
+
+    y_train = np.array([
+        row["score"]
+        for row in train_rows
+    ], dtype=np.float32)
+
+    # --------------------------------------------------------
+    # Extract development embeddings
+    # --------------------------------------------------------
+
+    print("\nExtracting development embeddings...")
+
+    X_dev = extract_embeddings(
+        dev_rows,
+        tokenizer,
+        encoder
+    )
+
+    y_dev = np.array([
+        row["score"]
+        for row in dev_rows
+    ], dtype=np.float32)
+
+    print(f"\nTraining embedding shape: {X_train.shape}")
+    print(f"Development embedding shape: {X_dev.shape}")
+
+    # --------------------------------------------------------
+    # Create regression pipeline
+    # --------------------------------------------------------
+
+    # StandardScaler normalizes embedding dimensions.
+    # SVR learns to predict grammaticality scores.
+    #
+    # Both components are saved together to ensure
+    # identical preprocessing during prediction.
+
+    regressor = make_pipeline(
+        StandardScaler(),
+        SVR(
+            C=SVR_C,
+            epsilon=SVR_EPSILON,
+            kernel="rbf",
+        )
+    )
+
+    # --------------------------------------------------------
+    # Train
+    # --------------------------------------------------------
+
+    print("\nTraining SVR...")
+
+    regressor.fit(
+        X_train,
+        y_train
+    )
+
+    # --------------------------------------------------------
+    # Validate
+    # --------------------------------------------------------
+
+    print("\nEvaluating on the official development set...")
+
+    dev_predictions = regressor.predict(X_dev)
+
+    metrics = calculate_metrics(
+        y_dev,
+        dev_predictions
+    )
+
+    print("\n" + "=" * 55)
+    print("           SUPERLIM VALIDATION RESULTS")
+    print("=" * 55)
 
     for name, value in metrics.items():
+
         if np.isfinite(value):
-            print(f"{name}: {value:.4f}")
+            print(f"{name.upper():<22}: {value:.4f}")
         else:
-            print(f"{name}: Not available (only one class in validation data)")
+            print(f"{name.upper():<22}: Not available")
 
-    # Save the complete pipeline, including the fitted scaler and SVR.
-    # ModernBERT is loaded separately in predict.py.
-    joblib.dump(regressor, OUTPUT_FILE)
+    print("=" * 55)
 
-    print(f"\nTrained on {len(train_rows)} examples.")
-    print(f"Validated on {len(valid_rows)} examples.")
-    print(f"Model saved to {OUTPUT_FILE}")
+    # --------------------------------------------------------
+    # Save complete pipeline
+    # --------------------------------------------------------
+
+    joblib.dump(
+        regressor,
+        OUTPUT_FILE
+    )
+
+    print(f"\nTraining examples: {len(train_rows)}")
+    print(f"Development examples: {len(dev_rows)}")
+    print(f"Model saved to: {OUTPUT_FILE}")
 
 
 # ============================================================
@@ -372,10 +597,3 @@ def train():
 
 if __name__ == "__main__":
     train()
-
-
-"""
-| Spearman | ROC-AUC | Time (s) | Samples/min |
-|---|---|---|---|
-| 0.584 | 0.814 | 22.3 | 323 |
-"""

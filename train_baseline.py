@@ -19,6 +19,12 @@ are not fine-tuned during SVR training.
 The trained regression pipeline is saved as svr.joblib_baseline.
 """
 
+"""
+| Spearman | ROC-AUC | Time (s) | Samples/min |
+|---|---|---|---|
+| 0.584 | 0.814 | 22.3 | 323 |
+"""
+
 # ============================================================
 # 1. IMPORT LIBRARIES
 # ============================================================
