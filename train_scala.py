@@ -172,7 +172,6 @@ def load_data(path):
 
 
     # Check that all required columns exist.
-
     missing_fields = [
         field
         for field in REQUIRED_FIELDS

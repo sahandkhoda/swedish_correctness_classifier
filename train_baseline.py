@@ -22,7 +22,7 @@ The trained regression pipeline is saved as svr.joblib_baseline.
 """
 | Spearman | ROC-AUC | Time (s) | Samples/min |
 |---|---|---|---|
-| 0.584 | 0.814 | 22.3 | 323 |
+| 0.528 | 0.783 | 22.3 | 323 |
 """
 
 # ============================================================
@@ -37,10 +37,11 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 
-
-
 from transformers import set_seed
-from predict import load_encoder, embed
+from predict_baseline import (
+    load_encoder,
+    embed
+)
 
 
 # ============================================================

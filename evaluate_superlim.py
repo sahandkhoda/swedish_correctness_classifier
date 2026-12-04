@@ -1,17 +1,27 @@
-
 """
-Evaluate a grammaticality prediction model on the baseline test set.
+Swedish Grammaticality Evaluation - Dalaj-GED-SuperLim
 
-The script:
+Evaluation pipeline:
+    1. Load the official SuperLim test JSONL dataset.
+    2. Validate sentences and grammaticality labels.
+    3. Convert labels into numerical reference scores.
+    4. Generate unique IDs for test examples.
+    5. Create temporary JSONL prediction input.
+    6. Run predict_superlim.py.
+    7. Match predictions using example IDs.
+    8. Calculate evaluation metrics.
+    9. Report runtime and prediction throughput.
 
-1. Runs predict.py on the benchmark test data.
-2. Measures the complete prediction runtime.
-3. Loads the reference labels.
-4. Matches predictions using example IDs.
-5. Calculates Spearman correlation and ROC-AUC.
-6. Reports runtime and prediction throughput.
+Metrics:
+    Spearman:           Ranking correlation.
+    ROC-AUC:            Binary discrimination performance.
+    MAE:                Mean absolute error.
+    RMSE:               Root mean squared error.
+    Accuracy:           Classification accuracy.
+    F0.5:               Precision-weighted F-score.
+    Krippendorff Alpha: Nominal agreement.
 
-The evaluator is independent of the training dataset.
+The official SuperLim test split is used for evaluation.
 """
 
 # ============================================================
@@ -20,15 +30,23 @@ The evaluator is independent of the training dataset.
 
 import argparse
 import json
-import math
 import subprocess
 import sys
+import tempfile
 import time
 
-from pathlib import Path
+from pathlib import Path    # file and directory path handling
+import numpy as np          # numerical operations and array handling
 
-from scipy.stats import spearmanr
-from sklearn.metrics import roc_auc_score
+from scipy.stats import spearmanr   # spearman rank correlation evaluation
+
+from sklearn.metrics import (   # metrics for model evaluation
+    mean_absolute_error,        # mean absolute error
+    mean_squared_error,         # mean squared error
+    roc_auc_score,              # roc area under the curve
+    accuracy_score,             # accuracy
+    fbeta_score,                # fbeta
+)
 
 
 # ============================================================
@@ -37,26 +55,63 @@ from sklearn.metrics import roc_auc_score
 
 ROOT_DIR = Path(__file__).resolve().parent
 
-DEFAULT_INPUT = ROOT_DIR / "data" / "baseline" / "test.jsonl"
+DATA_DIR = ROOT_DIR / "data" / "dalaj-ged-superlim"
 
-DEFAULT_LABELS = ROOT_DIR / "data" / "baseline" / "test_labels.jsonl"
+DEFAULT_INPUT = DATA_DIR / "dalaj-ged-superlim_test.jsonl"
+
+DEFAULT_MODEL = ROOT_DIR / "svr.joblib_superlim"
 
 DEFAULT_OUTPUT = ROOT_DIR / "scores_superlim.jsonl"
 
-PREDICT_SCRIPT = ROOT_DIR / "predict.py"
+PREDICT_SCRIPT = ROOT_DIR / "predict_superlim.py"
+
+SCORE_THRESHOLD = 0.5
+
+LABEL_TO_SCORE = {
+    "incorrect": 0.0,
+    "correct": 1.0,
+}
 
 
 # ============================================================
-# 3. LOAD JSONL DATA
+# 3. LOAD AND VALIDATE TEST DATA
 # ============================================================
 
-def load_jsonl(path):
-    """Load JSONL records and validate their IDs."""
+def load_test_data(path):
+    """
+    Load and validate the official SuperLim test dataset.
+
+    Expected fields:
+        sentence
+        label
+        meta
+
+    The metadata is retained but not used for prediction.
+
+    Returns:
+        List of dictionaries containing:
+            id
+            text
+            label
+            score
+    """
+
+    path = Path(path)
+
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Test dataset not found: {path}"
+        )
+
+    print(f"\nLoading test dataset: {path.name}")
 
     rows = []
-    seen_ids = set()
 
-    with open(path, encoding="utf-8") as file:
+    with open(
+        path,
+        "r",
+        encoding="utf-8"
+    ) as file:
 
         for line_number, line in enumerate(file, 1):
 
@@ -68,306 +123,574 @@ def load_jsonl(path):
 
             except json.JSONDecodeError as error:
                 raise ValueError(
-                    f"Invalid JSON in {path}, line {line_number}."
+                    f"Invalid JSON at line {line_number}."
                 ) from error
 
             if not isinstance(row, dict):
                 raise ValueError(
-                    f"Expected a JSON object in {path}, line {line_number}."
+                    f"Expected a JSON object at line {line_number}."
                 )
 
-            if "id" not in row:
+            # ------------------------------------------------
+            # Validate sentence
+            # ------------------------------------------------
+
+            sentence = row.get("sentence")
+
+            if (
+                not isinstance(sentence, str)
+                or not sentence.strip()
+            ):
                 raise ValueError(
-                    f"Missing ID in {path}, line {line_number}."
+                    f"Invalid sentence at line {line_number}."
                 )
 
-            if row["id"] in seen_ids:
+            # ------------------------------------------------
+            # Validate label
+            # ------------------------------------------------
+
+            label = row.get("label")
+
+            if not isinstance(label, str):
                 raise ValueError(
-                    f"Duplicate ID in {path}, line {line_number}: "
-                    f"{row['id']}"
+                    f"Invalid label at line {line_number}."
                 )
 
-            seen_ids.add(row["id"])
-            rows.append(row)
+            label = label.strip().lower()
+
+            if label not in LABEL_TO_SCORE:
+                raise ValueError(
+                    f"Unknown label '{label}' "
+                    f"at line {line_number}."
+                )
+
+            # ------------------------------------------------
+            # Generate ID
+            # ------------------------------------------------
+
+            # SuperLim does not provide an explicit example ID.
+            # The original row order is used to create unique IDs.
+            identifier = str(len(rows))
+
+            rows.append({
+                "id": identifier,
+                "text": sentence.strip(),
+                "label": label,
+                "score": LABEL_TO_SCORE[label],
+            })
+
+    if not rows:
+        raise ValueError(
+            "The test dataset contains no valid examples."
+        )
+
+    correct = sum(
+        row["label"] == "correct"
+        for row in rows
+    )
+
+    incorrect = sum(
+        row["label"] == "incorrect"
+        for row in rows
+    )
+
+    print(f"Test examples: {len(rows)}")
+    print(f"Correct: {correct}")
+    print(f"Incorrect: {incorrect}")
 
     return rows
 
 
 # ============================================================
-# 4. VALIDATE REFERENCE LABELS
+# 4. RUN PREDICTIONS
 # ============================================================
 
-def validate_labels(rows):
-    """Validate benchmark reference scores and categorical labels."""
+def run_predictions(
+    rows,
+    model_path,
+    batch_size,
+    output_path
+):
+    """
+    Run predict_superlim.py on the test sentences.
 
-    for row in rows:
+    Temporary JSONL input is created because the prediction
+    script expects id and text rather than sentence and label.
 
-        if "score" not in row or "label" not in row:
-            raise ValueError(
-                f"Reference example {row['id']} is missing score or label."
-            )
+    The predictions are saved to output_path.
 
-        try:
-            score = float(row["score"])
+    Returns:
+        predictions: Dictionary mapping IDs to scores.
+        elapsed: Total prediction runtime.
+    """
 
-        except (TypeError, ValueError):
-            raise ValueError(
-                f"Invalid reference score for ID {row['id']}."
-            )
+    if not PREDICT_SCRIPT.is_file():
+        raise FileNotFoundError(
+            f"Prediction script not found: {PREDICT_SCRIPT}"
+        )
 
-        if not math.isfinite(score) or not 0 <= score <= 1:
-            raise ValueError(
-                f"Reference score outside [0, 1] for ID {row['id']}."
-            )
+    model_path = Path(model_path)
 
-        if row["label"] not in ("good", "poor"):
-            raise ValueError(
-                f"Invalid reference label for ID {row['id']}: "
-                f"{row['label']}"
-            )
+    if not model_path.is_absolute():
+        model_path = ROOT_DIR / model_path
 
+    if not model_path.is_file():
+        raise FileNotFoundError(
+            f"Trained model not found: {model_path}\n"
+            "Run train_superlim.py first."
+        )
 
-# ============================================================
-# 5. VALIDATE PREDICTIONS
-# ============================================================
+    output_path = Path(output_path)
 
-def validate_predictions(rows):
-    """Validate predicted grammaticality scores."""
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    # --------------------------------------------------------
+    # Create temporary prediction input
+    # --------------------------------------------------------
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+
+        temp_dir = Path(temp_dir)
+
+        input_file = temp_dir / "test_input.jsonl"
+
+        # Convert the original SuperLim representation
+        # into the standard prediction input format.
+        with open(
+            input_file,
+            "w",
+            encoding="utf-8"
+        ) as file:
+
+            for row in rows:
+
+                record = {
+                    "id": row["id"],
+                    "text": row["text"],
+                }
+
+                file.write(
+                    json.dumps(
+                        record,
+                        ensure_ascii=False
+                    ) + "\n"
+                )
+
+        # ----------------------------------------------------
+        # Construct prediction command
+        # ----------------------------------------------------
+
+        command = [
+            sys.executable,
+            str(PREDICT_SCRIPT),
+            "--input",
+            str(input_file),
+            "--output",
+            str(output_path),
+            "--model",
+            str(model_path),
+            "--batch-size",
+            str(batch_size),
+        ]
+
+        print("\nRunning SuperLim predictions...")
+
+        start_time = time.perf_counter()
+
+        subprocess.run(
+            command,
+            cwd=ROOT_DIR,
+            check=True
+        )
+
+        elapsed = time.perf_counter() - start_time
+
+    # --------------------------------------------------------
+    # Load prediction results
+    # --------------------------------------------------------
+
+    if not output_path.is_file():
+        raise RuntimeError(
+            "Prediction script did not create an output file."
+        )
 
     predictions = {}
 
-    for row in rows:
+    with open(
+        output_path,
+        "r",
+        encoding="utf-8"
+    ) as file:
 
-        if "score" not in row:
-            raise ValueError(
-                f"Missing predicted score for ID {row['id']}."
-            )
+        for line_number, line in enumerate(file, 1):
 
-        try:
-            score = float(row["score"])
+            if not line.strip():
+                continue
 
-        except (TypeError, ValueError):
-            raise ValueError(
-                f"Invalid predicted score for ID {row['id']}."
-            )
+            try:
+                row = json.loads(line)
 
-        if not math.isfinite(score) or not 0 <= score <= 1:
-            raise ValueError(
-                f"Predicted score outside [0, 1] for ID {row['id']}."
-            )
+            except json.JSONDecodeError as error:
+                raise ValueError(
+                    f"Invalid prediction JSON at line {line_number}."
+                ) from error
 
-        predictions[row["id"]] = score
+            if not isinstance(row, dict):
+                raise ValueError(
+                    f"Invalid prediction object at line {line_number}."
+                )
 
-    return predictions
+            if "id" not in row or "score" not in row:
+                raise ValueError(
+                    f"Missing prediction ID or score "
+                    f"at line {line_number}."
+                )
+
+            identifier = str(row["id"])
+
+            try:
+                score = float(row["score"])
+
+            except (TypeError, ValueError) as error:
+                raise ValueError(
+                    f"Invalid prediction score for ID {identifier}."
+                ) from error
+
+            if not np.isfinite(score):
+                raise ValueError(
+                    f"Non-finite prediction for ID {identifier}."
+                )
+
+            if not 0.0 <= score <= 1.0:
+                raise ValueError(
+                    f"Prediction outside [0, 1] for ID {identifier}."
+                )
+
+            if identifier in predictions:
+                raise ValueError(
+                    f"Duplicate prediction ID: {identifier}"
+                )
+
+            predictions[identifier] = score
+
+    return predictions, elapsed
 
 
 # ============================================================
-# 6. EVALUATE MODEL
+# 5. KRIPPENDORFF'S ALPHA
 # ============================================================
 
-def evaluate(labels, predictions):
-    """Calculate Spearman correlation and ROC-AUC."""
+def calculate_krippendorff_alpha(reference, predicted):
+    """
+    Calculate nominal Krippendorff's Alpha for two
+    categorical annotations per example.
 
-    # Match the predictions and reference scores by ID.
-    ids = sorted(labels)
+    Reference and predicted arrays must contain binary labels.
+    """
 
-    reference_scores = [
-        float(labels[i]["score"])
-        for i in ids
-    ]
+    reference = np.asarray(reference, dtype=int)
 
-    predicted_scores = [
-        predictions[i]
-        for i in ids
-    ]
+    predicted = np.asarray(predicted, dtype=int)
 
-    # Calculate rank correlation.
+    if len(reference) != len(predicted):
+        raise ValueError(
+            "Reference and prediction lengths do not match."
+        )
+
+    n = len(reference)
+
+    if n < 2:
+        return float("nan")
+
+    observed_disagreement = np.mean(
+        reference != predicted
+    )
+
+    combined = np.concatenate([
+        reference,
+        predicted
+    ])
+
+    _, counts = np.unique(
+        combined,
+        return_counts=True
+    )
+
+    total = len(combined)
+
+    expected_disagreement = sum(
+        count * (total - count)
+        for count in counts
+    ) / (total * (total - 1))
+
+    if expected_disagreement == 0:
+        return float("nan")
+
+    return (
+        1.0 -
+        observed_disagreement / expected_disagreement
+    )
+
+
+# ============================================================
+# 6. CALCULATE EVALUATION METRICS
+# ============================================================
+
+def calculate_metrics(rows, predictions):
+    """
+    Compare predicted grammaticality scores with
+    the reference labels from the SuperLim test set.
+    """
+
+    # Reference scores.
+    y_true = np.array([
+        row["score"]
+        for row in rows
+    ], dtype=float)
+
+    # Retrieve predictions in exactly the same order.
+    y_pred = np.array([
+        predictions[row["id"]]
+        for row in rows
+    ], dtype=float)
+
+    # Convert regression scores into binary predictions.
+    predicted_labels = (
+        y_pred >= SCORE_THRESHOLD
+    ).astype(int)
+
+    reference_labels = y_true.astype(int)
+
+    # --------------------------------------------------------
+    # Spearman correlation
+    # --------------------------------------------------------
+
     spearman = spearmanr(
-        reference_scores,
-        predicted_scores
+        y_true,
+        y_pred
     ).correlation
 
-    # Convert the reference categorical labels into binary targets.
-    binary_targets = [
-        labels[i]["label"] == "good"
-        for i in ids
-    ]
+    # --------------------------------------------------------
+    # ROC-AUC
+    # --------------------------------------------------------
 
-    # ROC-AUC requires both classes to be present.
-    if len(set(binary_targets)) == 2:
+    if len(np.unique(reference_labels)) == 2:
 
         auc = roc_auc_score(
-            binary_targets,
-            predicted_scores
+            reference_labels,
+            y_pred
         )
 
     else:
         auc = float("nan")
 
-    return spearman, auc, len(ids)
-
-
-# ============================================================
-# 7. RUN PREDICTION AND EVALUATION
-# ============================================================
-
-def main():
-
-    parser = argparse.ArgumentParser(
-        description="Evaluate the SuperLim-trained prediction model."
-    )
-
-    parser.add_argument(
-        "--repo",
-        default=str(ROOT_DIR),
-        help="Directory containing predict.py."
-    )
-
-    parser.add_argument(
-        "--input",
-        default=str(DEFAULT_INPUT),
-        help="Benchmark test JSONL."
-    )
-
-    parser.add_argument(
-        "--labels",
-        default=str(DEFAULT_LABELS),
-        help="Benchmark reference labels JSONL."
-    )
-
-    parser.add_argument(
-        "--output",
-        default=str(DEFAULT_OUTPUT),
-        help="Output predictions JSONL."
-    )
-
-    parser.add_argument(
-        "--model",
-        default=None,
-        help="Optional path to the trained SVR model."
-    )
-
-    args = parser.parse_args()
-
-    repo = Path(args.repo).resolve()
-    input_file = Path(args.input).resolve()
-    labels_file = Path(args.labels).resolve()
-    output_file = Path(args.output).resolve()
-
-    predict_script = repo / "predict.py"
-
-    # Check that all required files exist.
-    for path in (input_file, labels_file, predict_script):
-
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"Required file not found: {path}"
-            )
-
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-
     # --------------------------------------------------------
-    # Run prediction and measure total runtime.
+    # Regression metrics
     # --------------------------------------------------------
 
-    command = [
-        sys.executable,
-        str(predict_script),
-        "--input",
-        str(input_file),
-        "--output",
-        str(output_file)
-    ]
-
-    if args.model is not None:
-
-        command.extend([
-            "--model",
-            str(Path(args.model).resolve())
-        ])
-
-    print("Running prediction...")
-
-    start_time = time.perf_counter()
-
-    subprocess.run(
-        command,
-        cwd=repo,
-        check=True
+    mae = mean_absolute_error(
+        y_true,
+        y_pred
     )
 
-    elapsed = time.perf_counter() - start_time
+    rmse = np.sqrt(
+        mean_squared_error(
+            y_true,
+            y_pred
+        )
+    )
 
     # --------------------------------------------------------
-    # Load reference labels and predictions.
+    # Classification metrics
     # --------------------------------------------------------
 
-    print("\nLoading reference labels...")
+    accuracy = accuracy_score(
+        reference_labels,
+        predicted_labels
+    )
 
-    label_rows = load_jsonl(labels_file)
+    f05 = fbeta_score(
+        reference_labels,
+        predicted_labels,
+        beta=0.5,
+        zero_division=0,
+    )
 
-    print("Loading predictions...")
+    alpha = calculate_krippendorff_alpha(
+        reference_labels,
+        predicted_labels
+    )
 
-    prediction_rows = load_jsonl(output_file)
-
-    validate_labels(label_rows)
-
-    labels = {
-        row["id"]: row
-        for row in label_rows
+    return {
+        "spearman": spearman,
+        "roc_auc": auc,
+        "mae": mae,
+        "rmse": rmse,
+        "accuracy": accuracy,
+        "f0.5": f05,
+        "krippendorff_alpha": alpha,
     }
 
-    predictions = validate_predictions(prediction_rows)
+
+# ============================================================
+# 7. MAIN EVALUATION FUNCTION
+# ============================================================
+
+def evaluate(
+    input_path,
+    model_path,
+    output_path,
+    batch_size
+):
+    """
+    Complete SuperLim evaluation workflow.
+    """
 
     # --------------------------------------------------------
-    # Verify that every example has exactly one prediction.
+    # Load official test data
     # --------------------------------------------------------
 
-    if predictions.keys() != labels.keys():
+    rows = load_test_data(input_path)
 
-        missing = labels.keys() - predictions.keys()
-        unexpected = predictions.keys() - labels.keys()
+    # --------------------------------------------------------
+    # Run predictions
+    # --------------------------------------------------------
+
+    predictions, elapsed = run_predictions(
+        rows=rows,
+        model_path=model_path,
+        batch_size=batch_size,
+        output_path=output_path,
+    )
+
+    # --------------------------------------------------------
+    # Verify prediction IDs
+    # --------------------------------------------------------
+
+    expected_ids = {
+        row["id"] for row in rows
+    }
+
+    predicted_ids = set(
+        predictions.keys()
+    )
+
+    if expected_ids != predicted_ids:
+
+        missing = expected_ids - predicted_ids
+
+        unexpected = predicted_ids - expected_ids
 
         raise ValueError(
-            "Prediction IDs do not match reference IDs.\n"
+            "Prediction IDs do not match test IDs.\n"
             f"Missing predictions: {len(missing)}\n"
             f"Unexpected predictions: {len(unexpected)}"
         )
 
     # --------------------------------------------------------
-    # Calculate evaluation metrics.
+    # Calculate metrics
     # --------------------------------------------------------
 
-    spearman, auc, sample_count = evaluate(
-        labels,
+    metrics = calculate_metrics(
+        rows,
         predictions
     )
 
-    samples_per_minute = sample_count / elapsed * 60
-
     # --------------------------------------------------------
-    # Display results.
+    # Calculate prediction throughput
     # --------------------------------------------------------
 
-    print("\nEvaluation results")
-    print("=" * 55)
-    print(f"Test examples:       {sample_count}")
-    print(f"Spearman:            {spearman:.4f}")
+    number_of_examples = len(rows)
 
-    if math.isfinite(auc):
-        print(f"ROC-AUC:             {auc:.4f}")
-    else:
-        print("ROC-AUC:             Not available")
+    samples_per_minute = (
+        number_of_examples / elapsed * 60
+        if elapsed > 0
+        else float("inf")
+    )
 
-    print(f"Runtime:             {elapsed:.2f} seconds")
-    print(f"Samples per minute:  {samples_per_minute:.0f}")
-    print("=" * 55)
-    print(f"\nPredictions saved to: {output_file}")
+    # --------------------------------------------------------
+    # Display results
+    # --------------------------------------------------------
+
+    print("\n" + "=" * 60)
+    print("             SUPERLIM EVALUATION")
+    print("=" * 60)
+
+    print(f"\nTest examples: {number_of_examples}")
+
+    print(f"Model: {Path(model_path).name}")
+
+    print("\nEvaluation metrics:")
+    print("-" * 45)
+
+    for name, value in metrics.items():
+
+        if np.isfinite(value):
+            print(f"{name.upper():<22}: {value:.4f}")
+
+        else:
+            print(f"{name.upper():<22}: Not available")
+
+    print("\nPrediction performance:")
+    print("-" * 45)
+
+    print(f"Total time:       {elapsed:.2f} seconds")
+
+    print(f"Samples/minute:   {samples_per_minute:.2f}")
+
+    print("\n" + "=" * 60)
+
+    print(f"\nPredictions saved to: {output_path}")
 
 
 # ============================================================
-# 8. RUN EVALUATION
+# 8. COMMAND-LINE INTERFACE
 # ============================================================
 
 if __name__ == "__main__":
-    main()
+
+    parser = argparse.ArgumentParser(
+        description="Evaluate the SuperLim grammaticality model."
+    )
+
+    parser.add_argument(
+        "--input",
+        default=str(DEFAULT_INPUT),
+        help="Official SuperLim test JSONL file."
+    )
+
+    parser.add_argument(
+        "--model",
+        default=str(DEFAULT_MODEL),
+        help="Path to the trained SuperLim SVR pipeline."
+    )
+
+    parser.add_argument(
+        "--output",
+        default=str(DEFAULT_OUTPUT),
+        help="Destination for prediction results."
+    )
+
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=16,
+        help="Number of sentences processed per batch."
+    )
+
+    args = parser.parse_args()
+
+    if args.batch_size < 1:
+        parser.error(
+            "--batch-size must be at least 1."
+        )
+
+    evaluate(
+        input_path=args.input,
+        model_path=args.model,
+        output_path=args.output,
+        batch_size=args.batch_size
+    )

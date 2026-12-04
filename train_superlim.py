@@ -25,29 +25,27 @@ Labels:
 
 from pathlib import Path    # file and directory path handling
 import numpy as np          # numerical operations and array handling
-import json
+import json                 # for json files handling
+import joblib               # save and load trained models
 
-import joblib
+from scipy.stats import spearmanr   # spearman rank correlation evaluation
 
-from scipy.stats import spearmanr
-
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVR
-
-from sklearn.metrics import (
-    roc_auc_score,
-    mean_absolute_error,
-    mean_squared_error,
-    accuracy_score,
-    fbeta_score,
+from sklearn.pipeline import make_pipeline              # create a machine learning pipeline
+from sklearn.preprocessing import StandardScaler        # standardize features
+from sklearn.svm import SVR                             # support vector regression model
+from sklearn.metrics import (   # metrics for model evaluation
+    mean_absolute_error,        # mean absolute error
+    mean_squared_error,         # mean squared error
+    roc_auc_score,              # roc area under the curve
+    accuracy_score,             # accuracy
+    fbeta_score,                # fbeta
 )
 
-from transformers import set_seed
+from transformers import set_seed   # random seed for reproducibility
 
-from predict_superlim import (
-    load_encoder,
-    embed,
+from predict_superlim import (  # load ModernBERT and extract embeddings
+    load_encoder,               # load the ModernBERT tokenizer and encoder
+    embed                       # extract embeddings for a list of sentences
 )
 
 
@@ -55,6 +53,11 @@ from predict_superlim import (
 # 2. CONFIGURATION
 # ============================================================
 
+# Download the Superlim dataset (Swedish) from: 
+#   https://sprakbanken.se/en/resources/dalaj-ged-superlim?.com
+
+# Resolve paths relative to this script rather than the
+# directory from which Python happens to be executed.
 ROOT_DIR = Path(__file__).resolve().parent
 
 DATA_DIR = ROOT_DIR / "data" / "dalaj-ged-superlim"
@@ -133,9 +136,10 @@ def load_data(path):
 
         for line_number, line in enumerate(file, start=1):
 
+            # Remove leading and trailing whitespaces.
             if not line.strip():
                 continue
-
+            
             try:
                 row = json.loads(line)
 
