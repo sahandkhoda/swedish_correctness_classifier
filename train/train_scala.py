@@ -324,6 +324,12 @@ def train():
     # Save the trained model
     # --------------------------------------------------------
 
+    # Ensure that the output directory exists.
+    OUTPUT_FILE.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
     joblib.dump(
         regressor,
         OUTPUT_FILE

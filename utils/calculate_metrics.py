@@ -50,8 +50,7 @@ def calculate_metrics(
             Percentage of correctly classified sentences.
 
         F0.5:
-            F-beta score with beta=0.5, giving more weight
-            to precision than recall.
+            F-beta score.
 
         Krippendorff's Alpha:
             Agreement between reference and predicted labels.
@@ -162,7 +161,7 @@ def calculate_metrics(
         predicted_labels
     )
 
-    f05 = fbeta_score(
+    fbeta = fbeta_score(
         reference_labels,
         predicted_labels,
         beta=beta,
@@ -184,7 +183,7 @@ def calculate_metrics(
         "mae": mae,
         "rmse": rmse,
         "accuracy": accuracy,
-        "f0.5": f05,
+        "fbeta": fbeta,
         "krippendorff_alpha": alpha
     }
 
@@ -245,7 +244,7 @@ def calculate_krippendorff_alpha(reference, predicted):
         predicted
     ])
 
-    categories, counts = np.unique(
+    _, counts = np.unique(
         combined,
         return_counts=True
     )

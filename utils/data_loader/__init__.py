@@ -7,12 +7,12 @@ Provides dataset-specific loading functions for:
     - Dalaj-GED-SuperLim
 """
 
-from .scala_loader import load_data_scala
+from .scala_loader import scala_loader
 
-from .superlim_loader import load_data_superlim
+from .superlim_loader import superlim_loader
 
 
 __all__ = [
-    "load_data_scala",
-    "load_data_superlim"
+    "scala_loader",
+    "superlim_loader"
 ]

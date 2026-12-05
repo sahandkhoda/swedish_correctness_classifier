@@ -96,8 +96,14 @@ def load_encoder():
     """
     Load the pretrained ModernBERT tokenizer and encoder.
 
-    The encoder is used as a frozen feature extractor.
-    Its weights are not updated during prediction.
+    The tokenizer converts Swedish sentences into tokens.
+
+    The encoder is used as a frozen feature extractor to
+    generate contextual representations. Its weights are 
+    not updated during prediction. Keeping the encoder 
+    frozen makes training considerably faster and 
+    preserves the existing prediction pipeline.
+
 
     Returns:
         tokenizer: ModernBERT tokenizer.
@@ -499,3 +505,48 @@ if __name__ == "__main__":
         model_path=args.model,
         batch_size=args.batch_size
     )
+
+
+def predict_texts(texts, model_path=DEFAULT_MODEL, batch_size=BATCH_SIZE):
+    """
+    Generate grammaticality scores directly from a list of sentences.
+
+    Returns:
+        NumPy array containing predicted scores in [0, 1].
+    """
+
+    # Load ModernBERT
+    tokenizer, encoder = load_encoder()
+
+    # Extract sentence embeddings
+    embeddings = embed(
+        texts,
+        tokenizer,
+        encoder,
+        batch_size
+    )
+
+    # Load trained SVR pipeline
+    model_path = Path(model_path)
+
+    if not model_path.is_absolute():
+        model_path = ROOT_DIR / model_path
+
+    if not model_path.exists():
+        raise FileNotFoundError(
+            f"Trained model not found: {model_path}"
+        )
+
+    regressor = joblib.load(model_path)
+
+    # Generate predictions
+    predictions = regressor.predict(embeddings)
+
+    # Restrict scores to [0, 1]
+    predictions = np.clip(
+        predictions,
+        MIN_SCORE,
+        MAX_SCORE
+    )
+
+    return predictions
