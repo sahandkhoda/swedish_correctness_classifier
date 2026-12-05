@@ -13,7 +13,7 @@ from pathlib import Path
 
 from config.scala_config import SCALA_MODEL
 
-from predict.predict_scala import predict
+from predict_dir.predict_scala import predict
 
 
 # ============================================================

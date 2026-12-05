@@ -23,7 +23,7 @@ Standalone prediction:
 The ModernBERT encoder and embedding extraction are imported
 from utils.encoder.
 
-The prediction function is also used by evaluate_superlim.py.
+The prediction function is also used by evaluate.py.
 
 Input:
     {"id": 1, "text": "Swedish sentence."}
@@ -88,7 +88,7 @@ def predict_texts(
 
     It is used by:
         - predict()
-        - evaluate_superlim.py
+        - evaluate.py
 
     The function performs:
 
@@ -169,7 +169,7 @@ def predict_texts(
     if not model_path.is_file():
         raise FileNotFoundError(
             f"Trained SuperLim model not found: {model_path}\n"
-            "Run train_superlim.py before prediction."
+            "Run train.py before prediction."
         )
 
     print(

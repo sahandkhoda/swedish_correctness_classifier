@@ -19,12 +19,6 @@ ModernBERT is used as a frozen feature extractor.
 
 Only StandardScaler and SVR are fitted.
 
-The shared encoder, configuration and metrics utilities
-are imported from utils.
-
-SuperLim-specific configuration:
-    FBETA = 1.0
-
 
 =======================================================
            SUPERLIM VALIDATION RESULTS
@@ -108,14 +102,12 @@ def validate_splits(
     # --------------------------------------------------------
 
     if len(train_rows) < 10:
-
         raise ValueError(
             "The SuperLim training dataset contains "
             "too few examples."
         )
 
     if len(dev_rows) < 2:
-
         raise ValueError(
             "The SuperLim development dataset contains "
             "too few examples."
@@ -126,11 +118,8 @@ def validate_splits(
     # --------------------------------------------------------
 
     for split_name, rows in (
-
         ("training", train_rows),
-
         ("development", dev_rows)
-
     ):
 
         unique_labels = {
@@ -151,17 +140,9 @@ def validate_splits(
     # Display split information
     # --------------------------------------------------------
 
-    print(
-        "\nOfficial SuperLim dataset splits:"
-    )
-
-    print(
-        f"Training:    {len(train_rows)}"
-    )
-
-    print(
-        f"Development: {len(dev_rows)}"
-    )
+    print("\nOfficial SuperLim dataset splits:")
+    print(f"Training:    {len(train_rows)}")
+    print(f"Development: {len(dev_rows)}")
 
 
 # ============================================================
@@ -336,14 +317,11 @@ def train():
     # uses the same preprocessing as training.
 
     regressor = make_pipeline(
-
         StandardScaler(),
-
         SVR(
             C=SVR_C,
             kernel="rbf"
         )
-
     )
 
     # --------------------------------------------------------

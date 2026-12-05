@@ -58,7 +58,6 @@ from sklearn.svm import SVR
 from transformers import set_seed
 
 from config.common_config import (
-    BATCH_SIZE,
     SVR_C,
     SEED
 )
@@ -119,17 +118,9 @@ def split_data(
 
     if valid_rows is not None:
 
-        print(
-            "\nUsing the official ScaLA validation split."
-        )
-
-        print(
-            f"Training examples: {len(train_rows)}"
-        )
-
-        print(
-            f"Validation examples: {len(valid_rows)}"
-        )
+        print("\nUsing the official ScaLA validation split.")
+        print(f"Training examples: {len(train_rows)}")
+        print(f"Validation examples: {len(valid_rows)}")
 
         return train_rows, valid_rows
 
@@ -142,10 +133,7 @@ def split_data(
         "Creating an internal validation split."
     )
 
-    labels = [
-        row["label"]
-        for row in train_rows
-    ]
+    labels = [row["label"] for row in train_rows]
 
     # Stratification preserves the class distribution.
     class_counts = pd.Series(
@@ -166,13 +154,8 @@ def split_data(
         stratify=labels if can_stratify else None
     )
 
-    print(
-        f"Training examples: {len(train_rows)}"
-    )
-
-    print(
-        f"Validation examples: {len(valid_rows)}"
-    )
+    print(f"Training examples: {len(train_rows)}")
+    print(f"Validation examples: {len(valid_rows)}")
 
     return train_rows, valid_rows
 

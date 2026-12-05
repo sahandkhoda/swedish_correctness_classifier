@@ -1,21 +1,20 @@
-
 """
-SWEDISH GRAMMATICALITY EVALUATION - SUPERLIM
+SWEDISH GRAMMATICALITY EVALUATION - SCALA
 
-Evaluates a trained SuperLim model using the official test dataset.
+Evaluates a trained ScaLA model using the official test dataset.
 
 Evaluation pipeline:
 
-    1. Load the official SuperLim test JSONL file.
-    2. Validate sentences and grammaticality labels.
+    1. Load the ScaLA test Parquet file.
+    2. Validate the text and grammaticality labels.
     3. Convert labels into numerical reference scores.
     4. Generate predictions using predict_texts().
     5. Calculate evaluation metrics using calculate_metrics().
-    6. Save predictions as JSONL.
-    7. Report runtime and prediction throughput.
+    6. Calculate all evaluation metrics.
+    7. Display evaluation results and prediction performance.
 
 The prediction implementation is imported directly from
-predict_superlim.py.
+predict_scala.py.
 
 All evaluation metrics are imported from
 utils.calculate_metrics.py.
@@ -24,33 +23,33 @@ This avoids duplicating functionality.
 
 
 ============================================================
-             SUPERLIM EVALUATION
+                 SCALA EVALUATION
 ============================================================
 
-Test examples: 4371
-Model: svr_superlim.joblib
+Test examples: 2048
+Model: svr_scala.joblib
 Classification threshold: 0.5
-F-beta: 1
+F-beta: 1.0
 
 Evaluation metrics:
 ---------------------------------------------
-SPEARMAN                 : 0.6858
-ROC_AUC                  : 0.8957
-MAE                      : 0.2727
-RMSE                     : 0.3639
-ACCURACY                 : 0.8165
-FBETA                    : 0.8247
-KRIPPENDORFF_ALPHA       : 0.6323
+SPEARMAN                 : 0.5541
+ROC_AUC                  : 0.8197
+MAE                      : 0.3273
+RMSE                     : 0.4172
+ACCURACY                 : 0.7334
+FBETA                    : 0.7331
+KRIPPENDORFF_ALPHA       : 0.4669
 
 Classification distribution:
 ---------------------------------------------
-Predicted correct:   0
-Predicted incorrect: 0
+Predicted correct:   1022
+Predicted incorrect: 1026
 
 Prediction performance:
 ---------------------------------------------
-Total time:       587.14 seconds
-Samples/minute:   446.67
+Total time:       242.46 seconds
+Samples/minute:   506.80
 
 ============================================================
 
@@ -63,6 +62,7 @@ Samples/minute:   446.67
 
 import argparse
 import json
+
 import time
 
 from pathlib import Path
@@ -71,7 +71,7 @@ import numpy as np
 
 from config.common_config import BATCH_SIZE
 
-from config.superlim_config import (
+from config.scala_config import (
     TEST_FILE,
     MODEL,
     OUTPUT_SCORES,
@@ -80,8 +80,8 @@ from config.superlim_config import (
 )
 
 # Dataset-specific loader.
-from utils.data_loader.superlim_loader import (
-    superlim_loader
+from utils.data_loader.scala_loader import (
+    scala_loader
 )
 
 # Shared evaluation metrics.
@@ -90,7 +90,7 @@ from utils.calculate_metrics import (
 )
 
 # Shared prediction functionality.
-from predict.predict_superlim import (
+from predict_dir.predict_scala import (
     predict_texts
 )
 
@@ -106,26 +106,26 @@ def evaluate(
     batch_size=BATCH_SIZE
 ):
     """
-    Complete SuperLim evaluation workflow.
+    Complete ScaLA evaluation workflow.
 
-    Loads the official test dataset, generates predictions,
-    calculates all evaluation metrics and saves the predictions.
+    Loads the test dataset, generates predictions and
+    calculates evaluation metrics.
 
     Parameters:
         input_path:
-            Path to the official SuperLim test JSONL file.
+            Path to the official ScaLA test Parquet file.
 
         model_path:
-            Path to the trained SuperLim SVR pipeline.
-
+            Path to the trained SVR pipeline.
+        
         output_path:
             Destination for the prediction JSONL file.
 
         batch_size:
             Number of sentences processed per batch.
-
+    
     Returns:
-        Dictionary containing all evaluation metrics.
+            Dictionary containing all evaluation metrics.
     """
 
     # --------------------------------------------------------
@@ -142,10 +142,10 @@ def evaluate(
     # Load test dataset
     # --------------------------------------------------------
 
-    print("\nLoading official SuperLim test dataset...")
+    print("\nLoading official ScaLA test dataset...")
 
-    # Use the existing SuperLim loader.
-    rows = superlim_loader(input_path)
+    # Use the existing ScaLA loader.
+    rows = scala_loader(input_path)
 
     number_of_examples = len(rows)
 
@@ -165,9 +165,9 @@ def evaluate(
     # Generate predictions
     # --------------------------------------------------------
 
-    print("\nRunning SuperLim predictions...")
+    print("\nRunning ScaLA predictions...")
 
-    # Start timing the complete inference pipeline.
+    # Start timing the complete prediction pipeline.
     #
     # This includes:
     #   - Loading ModernBERT.
@@ -176,7 +176,8 @@ def evaluate(
     #   - Generating predictions.
     start_time = time.perf_counter()
 
-    # Reuse the same function as standalone prediction.
+    # Reuse the exact same prediction function as
+    # standalone prediction.
     predictions = predict_texts(
         texts,
         model_path,
@@ -210,7 +211,7 @@ def evaluate(
     # Calculate evaluation metrics
     # --------------------------------------------------------
 
-    # Use the shared metrics function.
+    # Use the shared metrics implementation.
     # This is the same implementation used during training.
     metrics = calculate_metrics(
         predictions,
@@ -239,7 +240,7 @@ def evaluate(
         exist_ok=True
     )
 
-    # SuperLim does not provide a stable ID in the source
+    # ScaLa does not provide a stable ID in the source
     # dataset, so generate an ID from the original row order.
     #
     # The same ordering is maintained in the output.
@@ -252,7 +253,7 @@ def evaluate(
         for index, (score, label) in enumerate(
             zip(predictions, predicted_labels)
         ):
-            
+
             result = {
                 "id": str(index),
                 "score": float(score),
@@ -271,6 +272,7 @@ def evaluate(
     # Prediction performance
     # --------------------------------------------------------
 
+    # Calculate processed samples per minute.
     samples_per_minute = (
         number_of_examples / elapsed * 60
         if elapsed > 0
@@ -283,7 +285,7 @@ def evaluate(
     # --------------------------------------------------------
 
     print("\n" + "=" * 60)
-    print("             SUPERLIM EVALUATION")
+    print("                 SCALA EVALUATION")
     print("=" * 60)
     print(f"\nTest examples: {number_of_examples}")
     print(f"Model: {Path(model_path).name}")
@@ -308,17 +310,17 @@ def evaluate(
 
 
     # --------------------------------------------------------
-    # Classification distribution
+    # Display classification distribution
     # --------------------------------------------------------
 
     print("\nClassification distribution:")
     print("-" * 45)
-    print(f"Predicted correct:   {np.sum(predicted_labels == 1)}")
-    print(f"Predicted incorrect: {np.sum(predicted_labels == 0)}")
+    print(f"Predicted correct:   {np.sum(predicted_labels == 'correct')}")
+    print(f"Predicted incorrect: {np.sum(predicted_labels == 'incorrect')}")
 
 
     # --------------------------------------------------------
-    # Prediction performance
+    # Display prediction performance
     # --------------------------------------------------------
 
     print("\nPrediction performance:")
@@ -326,9 +328,8 @@ def evaluate(
     print(f"Total time:       {elapsed:.2f} seconds")
     print(f"Samples/minute:   {samples_per_minute:.2f}")
     print("\n" + "=" * 60)
-    print(f"\nPredictions saved to: {output_path}")
 
-    # Return metrics to allow further analysis.
+    # Return results to allow further analysis.
     return metrics
 
 
@@ -340,21 +341,21 @@ if __name__ == "__main__":
 
     # Define command-line arguments.
     parser = argparse.ArgumentParser(
-        description="Evaluate the SuperLim grammaticality model."
+        description="Evaluate the ScaLA Swedish grammaticality model."
     )
 
     # Allow a custom test dataset path.
     parser.add_argument(
         "--input",
         default=str(TEST_FILE),
-        help="Official SuperLim test JSONL file."
+        help="Path to the ScaLA test Parquet file."
     )
 
     # Allow a custom trained model path.
     parser.add_argument(
         "--model",
         default=str(MODEL),
-        help="Path to the trained SuperLim SVR pipeline."
+        help="Path to the trained ScaLA SVR pipeline."
     )
 
     # Allow the prediction output path to be customized.
@@ -372,7 +373,7 @@ if __name__ == "__main__":
         help="Number of sentences processed per batch."
     )
 
-    # Parse command-line arguments
+    # Parse command-line arguments.
     args = parser.parse_args()
 
     # Validate batch size.
@@ -381,7 +382,7 @@ if __name__ == "__main__":
             "--batch-size must be at least 1."
         )
 
-    # Start the evaluation workflow.
+    # Start evaluation.
     evaluate(
         input_path=args.input,
         model_path=args.model,

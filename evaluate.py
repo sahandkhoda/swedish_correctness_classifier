@@ -15,7 +15,7 @@ Evaluation pipeline:
     7. Report runtime and prediction throughput.
 
 The prediction implementation is imported directly from
-predict_superlim.py.
+the root-level predict.py file.
 
 All evaluation metrics are imported from
 utils.calculate_metrics.py.
@@ -90,7 +90,7 @@ from utils.calculate_metrics import (
 )
 
 # Shared prediction functionality.
-from predict.predict_superlim import (
+from predict import (
     predict_texts
 )
 
@@ -313,8 +313,8 @@ def evaluate(
 
     print("\nClassification distribution:")
     print("-" * 45)
-    print(f"Predicted correct:   {np.sum(predicted_labels == 1)}")
-    print(f"Predicted incorrect: {np.sum(predicted_labels == 0)}")
+    print(f"Predicted correct:   {np.sum(predicted_labels == 'correct')}")
+    print(f"Predicted incorrect: {np.sum(predicted_labels == 'incorrect')}")
 
 
     # --------------------------------------------------------
