@@ -59,7 +59,7 @@ from config.superlim_config import (
     DEV_FILE,
     MODEL,
     BETA,
-    SCORE_THRESHOLD
+    SCORE_THRESHOLD,
 )
 
 # SuperLim-specific data loader.

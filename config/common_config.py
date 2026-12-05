@@ -1,4 +1,3 @@
-
 """
 COMMON CONFIGURATION
 
@@ -8,11 +7,20 @@ grammaticality scoring pipelines.
 
 import torch
 
-from utils.directories import ROOT_DIR, DATA_DIR
+from utils.directories import ROOT_DIR
 
 
 # ============================================================
-# 1. MODERNBERT CONFIGURATION
+# 1. MODEL CONFIGURATION
+# ============================================================
+
+MODEL = (
+    ROOT_DIR / "svr.joblib"
+)
+
+
+# ============================================================
+# 2. MODERNBERT CONFIGURATION
 # ============================================================
 
 MODEL_NAME = "AI-Sweden-Models/ModernBERT-large"
@@ -27,7 +35,7 @@ DEVICE = torch.device(
 
 
 # ============================================================
-# 2. GRAMMATICALITY SCORE CONFIGURATION
+# 3. GRAMMATICALITY SCORE CONFIGURATION
 # ============================================================
 
 MIN_SCORE = 0.0
@@ -36,7 +44,7 @@ MAX_SCORE = 1.0
 
 
 # ============================================================
-# 3. SVR TRAINING CONFIGURATION
+# 4. SVR TRAINING CONFIGURATION
 # ============================================================
 
 SVR_C = 1.0

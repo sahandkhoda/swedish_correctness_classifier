@@ -5,14 +5,16 @@ SCALA CONFIGURATION
 Contains all settings specific to the ScaLA dataset.
 """
 
-from config.common_config import ROOT_DIR, DATA_DIR
+from utils.directories import ROOT_DIR, DATA_DIR
 
 
 # ============================================================
 # 1. DATASET PATHS
 # ============================================================
 
-DATA_DIR = DATA_DIR / "scala"
+DATA_DIR = (
+    DATA_DIR / "scala"
+)
 
 TRAIN_FILE = (
     DATA_DIR / "train-00000-of-00001.parquet"
@@ -36,7 +38,7 @@ TEST_FILE = (
 # ============================================================
 
 MODEL = (
-    ROOT_DIR / "svr" / "svr_scala.joblib"
+    ROOT_DIR / "svr_dir" / "svr_scala.joblib"
 )
 
 
@@ -45,7 +47,7 @@ MODEL = (
 # ============================================================
 
 OUTPUT_SCORES = (
-    ROOT_DIR / "scores" / "scores_scala.jsonl"
+    ROOT_DIR / "scores_dir" / "scores_scala.jsonl"
 )
 
 SCORE_THRESHOLD = 0.5
@@ -55,6 +57,6 @@ SCORE_THRESHOLD = 0.5
 # 4. TRAINING CONFIGURATION
 # ============================================================
 
-VALIDATION_SIZE = 0.2
-
 BETA = 1.0
+
+VALIDATION_SIZE = 0.2

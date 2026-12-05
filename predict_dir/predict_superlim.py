@@ -53,7 +53,6 @@ import argparse
 import json
 
 from config.common_config import (
-    ROOT_DIR,
     BATCH_SIZE,
     MIN_SCORE,
     MAX_SCORE
@@ -65,7 +64,8 @@ from config.superlim_config import (
     SCORE_THRESHOLD
 )
 
-# Shared ModernBERT functionality.
+from utils.directories import ROOT_DIR
+
 from utils.encoder import (
     load_encoder,
     embed
@@ -117,13 +117,11 @@ def predict_texts(
     # --------------------------------------------------------
 
     if not texts:
-
         raise ValueError(
             "No sentences were provided for prediction."
         )
 
     if batch_size < 1:
-
         raise ValueError(
             "Batch size must be at least 1."
         )
@@ -132,9 +130,7 @@ def predict_texts(
     # Load ModernBERT
     # --------------------------------------------------------
 
-    print(
-        "\nLoading ModernBERT..."
-    )
+    print("\nLoading ModernBERT...")
 
     tokenizer, encoder = load_encoder()
 
@@ -142,9 +138,7 @@ def predict_texts(
     # Extract sentence embeddings
     # --------------------------------------------------------
 
-    print(
-        "\nExtracting sentence embeddings..."
-    )
+    print("\nExtracting sentence embeddings...")
 
     # Convert sentences into the same embeddings
     # used during training.
@@ -177,17 +171,13 @@ def predict_texts(
     )
 
     # Load the complete StandardScaler + SVR pipeline.
-    regressor = joblib.load(
-        model_path
-    )
+    regressor = joblib.load(model_path)
 
     # --------------------------------------------------------
     # Generate predictions
     # --------------------------------------------------------
 
-    print(
-        "\nPredicting grammaticality scores..."
-    )
+    print("\nPredicting grammaticality scores...")
 
     predictions = regressor.predict(
         embeddings
@@ -199,7 +189,6 @@ def predict_texts(
 
     # SVR is a regression model and can produce predictions
     # outside the intended grammaticality score range.
-    #
     # Restrict all predictions to [0, 1].
     predictions = np.clip(
         predictions,
@@ -446,16 +435,8 @@ def predict(
     print("\nPrediction completed.")
     print(f"Predictions saved to: {output_path}")
     print(f"Number of predictions: {len(predictions)}")
-
-    print(
-        f"Predicted correct: "
-        f"{np.sum(predicted_labels == 'correct')}"
-    )
-
-    print(
-        f"Predicted incorrect: "
-        f"{np.sum(predicted_labels == 'incorrect')}"
-    )
+    print(f"Predicted correct  : {np.sum(predicted_labels == 'correct')}")
+    print(f"Predicted incorrect: {np.sum(predicted_labels == 'incorrect')}")
 
 
 # ============================================================

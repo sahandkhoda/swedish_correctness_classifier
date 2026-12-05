@@ -4,44 +4,30 @@ SWEDISH GRAMMATICALITY PREDICTION - SCALA
 
 Prediction pipeline:
 
-    1. Load the ScaLA input Parquet file.
-    2. Validate sentence text and optional IDs.
-    3. Load ModernBERT.
-    4. Extract sentence embeddings.
-    5. Load the trained SVR pipeline.
-    6. Generate grammaticality scores.
+    1. Load ScaLA Parquet input.
+    2. Validate sentence text and IDs.
+    3. Extract ModernBERT embeddings.
+    4. Load the trained SVR pipeline.
+    5. Generate grammaticality scores.
+    6. Clip scores to [0, 1].
     7. Convert scores into binary classifications.
     8. Save predictions as JSONL.
-
-Input:
-    Parquet (.parquet)
-
-Expected input fields:
-    text (required)
-    id (optional)
-
-Output:
-    JSONL (.jsonl)
-
-The prediction pipeline is shared with evaluate_scala.py
-through predict_texts().
 """
-
 
 # ============================================================
 # 1. IMPORT LIBRARIES
 # ============================================================
+
+import argparse
+import json
 
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import joblib
-import argparse
-import json
 
 from config.common_config import (
-    ROOT_DIR,
     BATCH_SIZE,
     MIN_SCORE,
     MAX_SCORE
@@ -53,7 +39,8 @@ from config.scala_config import (
     SCORE_THRESHOLD
 )
 
-# Shared encoder functionality.
+from utils.directories import ROOT_DIR
+
 from utils.encoder import (
     load_encoder,
     embed
@@ -72,28 +59,9 @@ def predict_texts(
     """
     Generate grammaticality scores directly from sentences.
 
-    This is the shared prediction pipeline.
-
-    It is used by:
+    Used by:
         - predict()
         - evaluate_scala.py
-
-    The function performs:
-        1. Loading ModernBERT.
-        2. Extracting sentence embeddings.
-        3. Loading the trained SVR pipeline.
-        4. Generating predictions.
-        5. Clipping predictions to [0, 1].
-
-    Parameters:
-        texts:
-            List of Swedish sentences.
-
-        model_path:
-            Path to the trained SVR pipeline.
-
-        batch_size:
-            Number of sentences processed per batch.
 
     Returns:
         NumPy array containing predicted scores in [0, 1].
@@ -124,13 +92,11 @@ def predict_texts(
     tokenizer, encoder = load_encoder()
 
     # --------------------------------------------------------
-    # Extract sentence embeddings
+    # Extract embeddings
     # --------------------------------------------------------
 
     print("\nExtracting sentence embeddings...")
 
-    # Convert sentences into the same embeddings
-    # used during training.
     embeddings = embed(
         texts,
         tokenizer,
@@ -139,13 +105,14 @@ def predict_texts(
     )
 
     # --------------------------------------------------------
-    # Load trained SVR pipeline
+    # Load trained SVR model
     # --------------------------------------------------------
 
     model_path = Path(model_path)
 
     # Resolve relative model paths from the project root.
     if not model_path.is_absolute():
+
         model_path = ROOT_DIR / model_path
 
     # Ensure that the requested model exists.
@@ -153,7 +120,7 @@ def predict_texts(
 
         raise FileNotFoundError(
             f"Trained ScaLA model not found: {model_path}\n"
-            "Run train_scala.py before prediction."
+            "Run training before prediction."
         )
 
     print(
@@ -172,12 +139,11 @@ def predict_texts(
     predictions = regressor.predict(embeddings)
 
     # --------------------------------------------------------
-    # Clip prediction scores
+    # Clip predicted scores
     # --------------------------------------------------------
 
     # SVR is a regression model and can produce predictions
     # outside the intended grammaticality score range.
-    #
     # Restrict all predictions to [0, 1].
     predictions = np.clip(
         predictions,
@@ -194,31 +160,19 @@ def predict_texts(
 
 def load_input(path):
     """
-    Read and validate a Parquet input file.
+    Read and validate a ScaLA Parquet input file.
 
-    Expected format:
-
-        text
-        id (optional)
-
-    Required fields:
+    Required:
         text
 
-    Optional fields:
+    Optional:
         id
 
-    Labels and corruption metadata are not required
-    because this function is used for prediction.
-
-    If no ID column exists, IDs are generated automatically.
-
-    Returns:
-        List of validated input dictionaries.
+    If no ID exists, sequential IDs are generated.
     """
 
     path = Path(path)
 
-    # Ensure that the specified input file exists.
     if not path.is_file():
 
         raise FileNotFoundError(
@@ -232,8 +186,7 @@ def load_input(path):
     if path.suffix.lower() != ".parquet":
 
         raise ValueError(
-            "ScaLA prediction input must be a Parquet file "
-            "(.parquet)."
+            "ScaLA prediction input must be a Parquet file."
         )
 
     # --------------------------------------------------------
@@ -247,8 +200,8 @@ def load_input(path):
     except ImportError as error:
 
         raise ImportError(
-            "A Parquet engine is required to read the dataset.\n"
-            "Install using: pip install pyarrow"
+            "A Parquet engine is required.\n"
+            "Install it using: pip install pyarrow"
         ) from error
 
     except Exception as error:
@@ -258,13 +211,13 @@ def load_input(path):
         ) from error
 
     # --------------------------------------------------------
-    # Validate required fields
+    # Validate required columns
     # --------------------------------------------------------
 
     if "text" not in dataframe.columns:
 
         raise ValueError(
-            "Missing required 'text' column in Parquet file.\n"
+            "Missing required 'text' column.\n"
             f"Available columns: {dataframe.columns.tolist()}"
         )
 
@@ -281,10 +234,6 @@ def load_input(path):
         start=1
     ):
 
-        # ----------------------------------------------------
-        # Validate sentence
-        # ----------------------------------------------------
-
         sentence = row["text"]
 
         if (
@@ -296,15 +245,12 @@ def load_input(path):
                 f"Invalid or empty sentence at row {row_number}."
             )
 
-        # Remove leading and trailing whitespace.
         sentence = sentence.strip()
 
         # ----------------------------------------------------
         # Read or generate ID
         # ----------------------------------------------------
 
-        # Preserve the original ID if the dataset contains one.
-        # Otherwise, generate a sequential ID.
         if "id" in dataframe.columns:
 
             original_id = row["id"]
@@ -331,26 +277,17 @@ def load_input(path):
                 f"Invalid ID at row {row_number}."
             )
 
-        # Prevent duplicate IDs.
         if identifier in identifiers:
 
             raise ValueError(
-                f"Duplicate ID at row {row_number}: "
-                f"{identifier}"
+                f"Duplicate ID at row {row_number}: {identifier}"
             )
 
         identifiers.add(identifier)
 
-        # ----------------------------------------------------
-        # Store validated record
-        # ----------------------------------------------------
-
         rows.append({
-
             "id": identifier,
-
             "text": sentence
-
         })
 
     # --------------------------------------------------------
@@ -381,41 +318,22 @@ def predict(
     """
     Generate grammaticality predictions from a Parquet file.
 
-    Uses predict_texts() for the actual prediction pipeline.
-
-    This function handles:
-
-        1. Loading and validating input sentences.
-        2. Generating predictions.
-        3. Converting scores into binary classifications.
-        4. Saving predictions as JSONL.
-
-    Parameters:
-        input_path:
-            Parquet file containing sentence text and optional IDs.
-
-        output_path:
-            Destination for the prediction JSONL file.
-
-        model_path:
-            Trained SVR pipeline.
-
-        batch_size:
-            Number of sentences processed per batch.
+    Saves:
+        id
+        score
+        predicted_label
     """
 
     # --------------------------------------------------------
-    # Load input sentences
+    # Load input
     # --------------------------------------------------------
 
     print("\nLoading input data...")
 
     rows = load_input(input_path)
 
-    # Extract sentences while preserving their original order.
     texts = [
-        row["text"]
-        for row in rows
+        row["text"] for row in rows
     ]
 
     print(f"Loaded sentences: {len(texts)}")
@@ -424,7 +342,6 @@ def predict(
     # Generate predictions
     # --------------------------------------------------------
 
-    # Reuse the shared prediction function.
     predictions = predict_texts(
         texts,
         model_path,
@@ -435,7 +352,6 @@ def predict(
     # Convert scores into binary classifications
     # --------------------------------------------------------
 
-    # Apply the same threshold used during evaluation.
     predicted_labels = np.where(
         predictions >= SCORE_THRESHOLD,
         "correct",
@@ -448,21 +364,17 @@ def predict(
 
     output_path = Path(output_path)
 
-    # Create the output directory if it does not exist.
     output_path.parent.mkdir(
         parents=True,
         exist_ok=True
     )
 
-    # Write one prediction record per line in JSONL format.
     with open(
         output_path,
         "w",
         encoding="utf-8"
     ) as file:
 
-        # Preserve the original IDs when pairing sentences
-        # with their corresponding predictions.
         for row, score, label in zip(
             rows,
             predictions,
@@ -470,16 +382,11 @@ def predict(
         ):
 
             result = {
-
                 "id": row["id"],
-
                 "score": float(score),
-
                 "predicted_label": str(label)
-
             }
 
-            # Convert the prediction into a JSON-compatible record.
             file.write(
                 json.dumps(
                     result,
@@ -494,17 +401,8 @@ def predict(
     print("\nPrediction completed.")
     print(f"Predictions saved to: {output_path}")
     print(f"Number of predictions: {len(predictions)}")
-
-    # Display the predicted class distribution.
-    print(
-        f"Predicted correct: "
-        f"{np.sum(predicted_labels == 'correct')}"
-    )
-
-    print(
-        f"Predicted incorrect: "
-        f"{np.sum(predicted_labels == 'incorrect')}"
-    )
+    print(f"Predicted correct:   {np.sum(predicted_labels == 'correct')}")
+    print(f"Predicted incorrect: {np.sum(predicted_labels == 'incorrect')}")
 
 
 # ============================================================
@@ -513,33 +411,28 @@ def predict(
 
 if __name__ == "__main__":
 
-    # Define command-line arguments.
     parser = argparse.ArgumentParser(
         description="Predict Swedish grammaticality using ScaLA."
     )
 
-    # Input Parquet file containing sentence text and optional IDs.
     parser.add_argument(
         "--input",
         required=True,
-        help="Input Parquet file containing text and optional id."
+        help="Input Parquet file containing text and optional ID."
     )
 
-    # Destination for generated predictions.
     parser.add_argument(
         "--output",
         default=str(OUTPUT_SCORES),
         help="Output JSONL file containing predictions."
     )
 
-    # Allow a custom trained model path.
     parser.add_argument(
         "--model",
         default=str(MODEL),
         help="Path to the trained ScaLA SVR pipeline."
     )
 
-    # Allow the batch size to be adjusted.
     parser.add_argument(
         "--batch-size",
         type=int,
@@ -547,17 +440,14 @@ if __name__ == "__main__":
         help="Number of sentences processed per batch."
     )
 
-    # Parse arguments.
     args = parser.parse_args()
 
-    # Validate batch size.
     if args.batch_size < 1:
 
         parser.error(
             "--batch-size must be at least 1."
         )
 
-    # Start prediction.
     predict(
         input_path=args.input,
         output_path=args.output,
