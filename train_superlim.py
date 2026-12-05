@@ -14,9 +14,18 @@ Training pipeline:
 The ModernBERT encoder is used as a frozen feature extractor.
 Only StandardScaler and SVR are fitted.
 
-Labels:
-    incorrect -> 0.0
-    correct   -> 1.0
+=======================================================
+           SUPERLIM VALIDATION RESULTS
+=======================================================
+SPEARMAN              : 0.6761
+ROC_AUC               : 0.8903
+MAE                   : 0.2779
+RMSE                  : 0.3684
+ACCURACY              : 0.8126
+F0.5                  : 0.8118
+KRIPPENDORFF_ALPHA    : 0.6242
+=======================================================
+
 """
 
 # ============================================================
@@ -60,28 +69,37 @@ from predict_superlim import (  # load ModernBERT and extract embeddings
 # directory from which Python happens to be executed.
 ROOT_DIR = Path(__file__).resolve().parent
 
+# Data directory.
 DATA_DIR = ROOT_DIR / "data" / "dalaj-ged-superlim"
 
+# SuperLim provides separate training and development JSON files.
+# No splitting of data needed.
 TRAIN_FILE = DATA_DIR / "dalaj-ged-superlim_train.jsonl"
-
 DEV_FILE = DATA_DIR / "dalaj-ged-superlim_dev.jsonl"
 
+# Save the trained regression pipeline.
 OUTPUT_FILE = ROOT_DIR / "svr.joblib_superlim"
 
 # Reproducibility.
 SEED = 42
 
-# SVR configuration.
+# SVR regularization parameter.
+# A higher value means less regularization, 
+# allowing the model to fit the training data more closely.
 SVR_C = 1.0
-SVR_EPSILON = 0.1
 
-# Numerical threshold for converting predicted scores
-# into correct/incorrect classifications.
-SCORE_THRESHOLD = 0.5
-
-# Embedding extraction configuration.
+# Embedding extraction configuration
+# Balances processing speed and memory usage.
+# Improves GPU utilization by processing multiple sentences simultaneously.
 BATCH_SIZE = 16
 
+# Binary classification threshold for ROC-AUC evaluation.
+SCORE_THRESHOLD = 0.5
+
+# These are the fields required to train the model.
+# meta is intentionally NOT required because
+# it is nullable and is not used as a model input.
+REQUIRED_FIELDS = ("sentence", "label")
 
 # SuperLim label mapping.
 LABEL_TO_SCORE = {
@@ -106,9 +124,9 @@ def load_data(path):
     Load and validate a Dalaj-GED-SuperLim JSONL file.
 
     Expected fields:
-        sentence: Swedish sentence
-        label: correct / incorrect
-        meta: optional annotation metadata
+        sentence  : Swedish sentence
+        label     : correct / incorrect
+        meta      : optional annotation metadata
 
     Metadata is retained for analysis but is not
     used as a model input.
@@ -130,6 +148,11 @@ def load_data(path):
 
     print(f"\nLoading dataset: {path.name}")
 
+
+    # ----------------------------------------------------
+    # Validate each row (example) in the JSON.
+    # ----------------------------------------------------
+
     rows = []
 
     with open(path, "r", encoding="utf-8") as file:
@@ -139,6 +162,7 @@ def load_data(path):
             # Remove leading and trailing whitespaces.
             if not line.strip():
                 continue
+
             
             try:
                 row = json.loads(line)
@@ -154,10 +178,29 @@ def load_data(path):
                     f"Expected a JSON object at line {line_number}."
                 )
 
+            
+            # ------------------------------------------------
+            # Validate required fields
+            # ------------------------------------------------
+
+            missing_fields = [
+                field
+                for field in REQUIRED_FIELDS
+                if field not in row
+            ]
+
+            if missing_fields:
+                raise ValueError(
+                    f"Missing required SuperLim fields: {missing_fields} "
+                    f"at line {line_number}.\n"
+                    f"Available fields: {list(row.keys())}"
+                )
+
+            
             # ------------------------------------------------
             # Validate sentence
             # ------------------------------------------------
-
+            
             sentence = row.get("sentence")
 
             if not isinstance(sentence, str) or not sentence.strip():
@@ -165,7 +208,9 @@ def load_data(path):
                     f"Missing or invalid sentence at line {line_number}."
                 )
 
+            # Remove leading and trailing whitespaces.
             sentence = sentence.strip()
+
 
             # ------------------------------------------------
             # Validate grammaticality label
@@ -178,12 +223,17 @@ def load_data(path):
                     f"Invalid label at line {line_number}."
                 )
 
+            # Remove leading and trailing whitespaces.
+            # Convert to lowercase for consistency.
             label = label.strip().lower()
 
+            # Check that the label is one of the expected values.
             if label not in LABEL_TO_SCORE:
                 raise ValueError(
                     f"Unknown label '{label}' at line {line_number}."
                 )
+
+            score = LABEL_TO_SCORE[label]
 
             # ------------------------------------------------
             # Read metadata
@@ -208,23 +258,41 @@ def load_data(path):
             rows.append({
                 "text": sentence,
                 "label": label,
-                "score": LABEL_TO_SCORE[label],
+                "score": score,
                 "meta": meta,
             })
 
+    # Check whether there are records.
     if not rows:
         raise ValueError(
             f"No valid examples found in {path}."
         )
 
-    labels = [row["label"] for row in rows]
+    # Ensure that the dataset contains enough examples.
+    if len(rows) < 10:
+        raise ValueError(
+            f"Only {len(rows)} valid examples were found. "
+            "At least 10 examples are required."
+        )
 
-    correct = labels.count("correct")
-    incorrect = labels.count("incorrect")
+
+    # --------------------------------------------------------
+    # Dataset statistics
+    # --------------------------------------------------------
+
+    correct_count = sum(
+        row["label"] == "correct"
+        for row in rows
+    )
+
+    incorrect_count = sum(
+        row["label"] == "incorrect"
+        for row in rows
+    )
 
     print(f"Loaded examples: {len(rows)}")
-    print(f"Correct: {correct}")
-    print(f"Incorrect: {incorrect}")
+    print(f"Correct: {correct_count}")
+    print(f"Incorrect: {incorrect_count}")
 
     return rows
 
@@ -275,25 +343,27 @@ def validate_splits(train_rows, dev_rows):
 
 
 # ============================================================
-# 6. LOAD PRETRAINED MODERNBERT
+# 6. EXTRACT TEXT EMBEDDINGS
 # ============================================================
 
 def extract_embeddings(rows, tokenizer, encoder):
     """
-    Convert sentences into ModernBERT embeddings.
+    Convert sentences into numerical embeddings.
 
-    Uses the same embedding implementation as prediction.
+    Only the sentence text is passed to ModernBERT.
+
+    Neither the label nor meta is included.
+    This ensures that the model learns from the language
+    itself rather than relying on dataset metadata.
     """
 
-    texts = [
-        row["text"] for row in rows
-    ]
+    texts = [row["text"] for row in rows]
 
     return embed(
         texts,
         tokenizer,
         encoder,
-        batch_size=BATCH_SIZE,
+        BATCH_SIZE
     )
 
 
@@ -539,7 +609,6 @@ def train():
         StandardScaler(),
         SVR(
             C=SVR_C,
-            epsilon=SVR_EPSILON,
             kernel="rbf",
         )
     )

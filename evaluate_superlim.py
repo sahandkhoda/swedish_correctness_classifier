@@ -22,6 +22,31 @@ Metrics:
     Krippendorff Alpha: Nominal agreement.
 
 The official SuperLim test split is used for evaluation.
+
+
+=======================================================
+                 SUPERLIM EVALUATION
+=======================================================
+
+Test examples: 4371
+Model: svr.joblib_superlim
+
+Evaluation metrics:
+---------------------------------------------
+SPEARMAN              : 0.6858
+ROC_AUC               : 0.8957
+MAE                   : 0.2727
+RMSE                  : 0.3639
+ACCURACY              : 0.8165
+F0.5                  : 0.8102
+KRIPPENDORFF_ALPHA    : 0.6323
+
+Prediction performance:
+---------------------------------------------
+Total time:       533.05 seconds
+Samples/minute:   492.00
+
+============================================================
 """
 
 # ============================================================

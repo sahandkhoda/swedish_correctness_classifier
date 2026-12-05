@@ -11,7 +11,7 @@ Training pipeline:
     7. Evaluate the model and save the trained pipeline.
 
 The ModernBERT encoder is used as a frozen feature extractor.
-Only the SVR regression model and its scaler are trained.
+Only StandardScaler and SVR are fitted.
 
 Corruption type is retained for dataset analysis, but is NOT
 provided to the model as an input feature. At prediction time,
@@ -70,9 +70,12 @@ from predict_scala import ( # load ModernBERT and extract embeddings
 # directory from which Python happens to be executed.
 ROOT_DIR = Path(__file__).resolve().parent
 
+# Data directory.
+DATA_DIR = ROOT_DIR / "data" / "scala"
+
 # ScaLA provides separate training and validation Parquet files.
-TRAIN_FILE = ROOT_DIR / "data" / "scala" / "train-00000-of-00001.parquet"
-VALIDATION_FILE = ROOT_DIR / "data" / "scala" / "val-00000-of-00001.parquet"
+TRAIN_FILE = DATA_DIR / "train-00000-of-00001.parquet"
+VALIDATION_FILE = DATA_DIR / "val-00000-of-00001.parquet"
 
 # Fallback training file if the regular training file is absent.
 FULL_TRAIN_FILE = ROOT_DIR / "data" / "scala" / "full_train-00000-of-00001.parquet"
@@ -91,6 +94,11 @@ VALIDATION_SIZE = 0.2       # 20% of the data is used for validation
 # A higher value means less regularization, 
 # allowing the model to fit the training data more closely.
 SVR_C = 1.0
+
+# Embedding extraction configuration.
+# Balances processing speed and memory usage.
+# Improves GPU utilization by processing multiple sentences simultaneously.
+BATCH_SIZE = 16
 
 # Binary classification threshold for ROC-AUC evaluation.
 SCORE_THRESHOLD = 0.5
@@ -171,28 +179,6 @@ def load_data(path):
         ) from error
 
 
-    # Check that all required columns exist.
-    missing_fields = [
-        field
-        for field in REQUIRED_FIELDS
-        if field not in dataframe.columns
-    ]
-
-    if missing_fields:
-        raise ValueError(
-            f"Missing required ScaLA fields: {missing_fields}\n"
-            f"Available fields: {list(dataframe.columns)}"
-        )
-
-
-    # If a language column is present, retain Swedish records.
-    # This is useful if the dataset contains multiple languages.
-    if "language" in dataframe.columns:
-        dataframe = dataframe[
-            dataframe["language"].astype(str).str.lower() == "sv"
-        ]
-
-
     # ----------------------------------------------------
     # Validate each row (example) in the DataFrame.
     # ----------------------------------------------------
@@ -206,6 +192,23 @@ def load_data(path):
     for index, row in dataframe.iterrows():
 
         row_number = index + 1
+
+        # ----------------------------------------------------
+        # Validate required fields
+        # ----------------------------------------------------
+
+        missing_fields = [
+            field
+            for field in REQUIRED_FIELDS
+            if field not in row
+        ]
+
+        if missing_fields:
+            raise ValueError(
+                f"Missing required ScaLA fields: {missing_fields} "
+                f"at line {row_number}.\n"
+                f"Available fields: {list(row)}"
+            )
 
 
         # ----------------------------------------------------
@@ -284,13 +287,23 @@ def load_data(path):
             corruption_counts.get(corruption_array, 0) + 1
         )
 
-        # Store a consistent internal representation.
+        
+        # ------------------------------------------------
+        # Store normalized representation
+        # ------------------------------------------------
+
         rows.append({
             "text": sentence,
             "label": label,
             "score": score,
             "corruption_type": corruption_type
         })
+
+    # Check whether there are records.
+    if not rows:
+        raise ValueError(
+            f"No valid examples found in {path}."
+        )
 
     # Ensure that the dataset contains enough examples.
     if len(rows) < 10:
@@ -431,15 +444,13 @@ def extract_embeddings(rows, tokenizer, encoder):
     itself rather than relying on dataset metadata.
     """
 
-    texts = [
-        row["text"]
-        for row in rows
-    ]
+    texts = [row["text"] for row in rows]
 
     return embed(
         texts,
         tokenizer,
-        encoder
+        encoder,
+        BATCH_SIZE
     )
 
 
@@ -477,7 +488,7 @@ def evaluate_model(regressor, X, y):
     # Spearman correlation
     # --------------------------------------------------------
 
-    correlation = spearmanr(
+    spearman = spearmanr(
         y,
         predictions
     ).statistic
@@ -517,7 +528,7 @@ def evaluate_model(regressor, X, y):
     )
 
     return {
-        "spearman": correlation,
+        "spearman": spearman,
         "roc_auc": auc,
         "mae": mae,
         "rmse": rmse
