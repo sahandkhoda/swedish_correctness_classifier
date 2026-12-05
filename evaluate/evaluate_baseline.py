@@ -11,7 +11,7 @@ parser = argparse.ArgumentParser(description="Run a submission's predict.py on t
 parser.add_argument("--repo", default=".", help="folder containing the submission's predict.py")
 parser.add_argument("--input", default="data/baseline/test.jsonl")
 parser.add_argument("--labels", default="data/baseline/test_labels.jsonl")
-parser.add_argument("--output", default="scores_baseline.jsonl")
+parser.add_argument("--output", default="scores/scores_baseline.jsonl")
 args = parser.parse_args()
 inp, out = Path(args.input).resolve(), Path(args.output).resolve()
 

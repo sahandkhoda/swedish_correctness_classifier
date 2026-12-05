@@ -3,45 +3,60 @@ Swedish Grammaticality Evaluation - ScaLA
 
 Evaluates a trained ScaLA model using the official test dataset.
 
-Workflow:
+Evaluation pipeline:
     1. Load the ScaLA test Parquet file.
     2. Validate the text and grammaticality labels.
     3. Convert labels into numerical reference scores.
     4. Create a temporary JSONL input file.
-    5. Run predict.py using the trained ScaLA model.
+    5. Run predict_scala.py using the trained ScaLA model.
     6. Compare predictions with reference labels.
-    7. Calculate evaluation metrics.
+    7. Convert continuous scores into binary classifications.
+    8. Calculate evaluation metrics.
 
 Metrics:
-    Spearman: Ranking correlation.
-    ROC-AUC:  Ability to distinguish correct and incorrect sentences.
-    MAE:      Mean absolute error.
-    RMSE:     Root mean squared error.
+    MAE:       Mean absolute error.
+    MSE:       Mean squared error.
+    ROC-AUC:   Ability to distinguish correct and incorrect sentences.
+    Accuracy:  Classification accuracy.
+    F-beta:    Weighted balance between precision and recall.
+    Spearman:  Ranking correlation.
+    RMSE:      Root mean squared error.
 
 Prediction timing includes model loading and embedding extraction.
 
 
-=======================================================
+============================================================
                  SCALA EVALUATION
-=======================================================
+============================================================
 
 Test examples: 2048
 Model: svr.joblib_scala
+Classification threshold: 0.5
+F-beta beta: 1.0
 
 Evaluation metrics:
-----------------------------------------
-SPEARMAN    : 0.5541
-ROC_AUC     : 0.8197
-MAE         : 0.3273
-RMSE        : 0.4172
+---------------------------------------------
+MEAN_ABSOLUTE_ERROR      : 0.3273
+MEAN_SQUARED_ERROR       : 0.1741
+ROC_AUC_SCORE            : 0.8197
+ACCURACY_SCORE           : 0.7334
+FBETA_SCORE              : 0.7331
+SPEARMAN                 : 0.5541
+RMSE                     : 0.4172
+
+Classification distribution:
+---------------------------------------------
+Predicted correct:   1022
+Predicted incorrect: 1026
 
 Prediction performance:
-----------------------------------------
-Total time:       306.81 seconds
-Samples/minute:   400.51
+---------------------------------------------
+Total time:       632.42 seconds
+Samples/minute:   194.30
 
-=======================================================
+============================================================
 """
+
 
 # ============================================================
 # 1. IMPORT LIBRARIES
@@ -58,12 +73,27 @@ from pathlib import Path    # file and directory path handling
 import numpy as np          # numerical operations and array handling
 import pandas as pd         # data manipulation and Parquet file reading
 
-from scipy.stats import spearmanr   # spearman rank correlation evaluation
+from utils.directories import (
+    ROOT_DIR,               # root directory
+    DATA_DIR                # data directory
+)
 
-from sklearn.metrics import (   # metrics for model evaluation
-    mean_absolute_error,        # mean absolute error
-    mean_squared_error,         # mean squared error
-    roc_auc_score               # roc area under the curve
+from utils.data_loader.data_loader import load_data_scala
+
+from train.train_scala import (
+    SCORE_THRESHOLD,
+    LABEL_TO_SCORE,
+    BETA,
+
+    calculate_krippendorff_alpha,
+    calculate_metrics
+)
+
+from predict.predict_scala import(
+    DEFAULT_MODEL,
+    MIN_SCORE,
+    MAX_SCORE,
+    REQUIRED_FIELDS
 )
 
 
@@ -71,28 +101,9 @@ from sklearn.metrics import (   # metrics for model evaluation
 # 2. CONFIGURATION
 # ============================================================
 
-# Resolve all default paths relative to this script.
-ROOT_DIR = Path(__file__).resolve().parent
+DEFAULT_INPUT = DATA_DIR / "scala" / "test-00000-of-00001.parquet"
 
-# Default ScaLA test dataset.
-DEFAULT_INPUT = (
-    ROOT_DIR
-    / "data"
-    / "scala"
-    / "test-00000-of-00001.parquet"
-)
-
-# Default trained ScaLA model.
-DEFAULT_MODEL = ROOT_DIR / "svr.joblib_scala"
-
-# Prediction script.
 PREDICT_SCRIPT = ROOT_DIR / "predict_scala.py"
-
-# Map categorical labels to numerical reference scores.
-LABEL_TO_SCORE = {
-    "incorrect": 0.0,
-    "correct": 1.0
-}
 
 
 # ============================================================
@@ -106,9 +117,10 @@ def load_test_data(path):
     Expected fields:
         text             : Swedish sentence
         label            : correct / incorrect
-        corruption_type  : optional corruption metadata
+        corruption_type  : null / flip_neighbours / delete
 
-    The corruption_type field is not used during evaluation.
+    The corruption_type field is optional because it can
+    legitimately contain null values. It is not used during evaluation.
 
     Returns:
         DataFrame containing validated text and labels.
@@ -124,23 +136,29 @@ def load_test_data(path):
 
     print(f"\nLoading test dataset: {path.name}")
 
-    # Read the Parquet dataset into a pandas DataFrame.
+
+    # ----------------------------------------------------
+    # Read the Parquet file into a pandas DataFrame.
+    # ----------------------------------------------------
     try:
         dataframe = pd.read_parquet(path)
 
     except ImportError as error:
         raise ImportError(
-            "A Parquet engine is required.\n"
-            "Install it using: pip install pyarrow"
+            "A Parquet engine is required to read ScaLA.\n"
+            "Install one using:\n"
+            "   pip install pyarrow"
         ) from error
 
-    # Only text and grammaticality labels are required.
-    required_fields = ["text", "label"]
+    except Exception as error:
+        raise RuntimeError(
+            f"Could not read dataset file: {path}"
+        ) from error
 
     # Identify required columns that are missing.
     missing_fields = [
         field
-        for field in required_fields
+        for field in REQUIRED_FIELDS
         if field not in dataframe.columns
     ]
 
@@ -149,15 +167,6 @@ def load_test_data(path):
             f"Missing required fields: {missing_fields}\n"
             f"Available fields: {list(dataframe.columns)}"
         )
-
-    # Apply the same Swedish-language filtering as training
-    # when a language column is available.
-    if "language" in dataframe.columns:
-
-        # Retain only records identified as Swedish.
-        dataframe = dataframe[
-            dataframe["language"].astype(str).str.lower() == "sv"
-        ].copy()
 
     # Ensure that filtering did not remove every example.
     if dataframe.empty:
@@ -171,15 +180,23 @@ def load_test_data(path):
     dataframe = dataframe.copy()
 
     # Remove leading and trailing whitespace from sentences.
-    dataframe["text"] = dataframe["text"].astype("string").str.strip()
+    dataframe["text"] = (
+        dataframe["text"]
+        .astype("string")
+        .str.strip()
+    )
 
     # Reject records with missing sentence values.
     if dataframe["text"].isna().any():
-        raise ValueError("The test dataset contains missing sentences.")
+        raise ValueError(
+            "The test dataset contains missing sentences."
+        )
 
     # Reject records containing empty sentences.
     if (dataframe["text"] == "").any():
-        raise ValueError("The test dataset contains empty sentences.")
+        raise ValueError(
+            "The test dataset contains empty sentences."
+        )
 
     # Normalize labels by removing whitespace and converting to lowercase.
     dataframe["label"] = (
@@ -193,6 +210,7 @@ def load_test_data(path):
     invalid_labels = ~dataframe["label"].isin(LABEL_TO_SCORE)
 
     if invalid_labels.any():
+
         # Collect the unique invalid labels for the error message.
         unknown = dataframe.loc[
             invalid_labels, "label"
@@ -217,14 +235,8 @@ def load_test_data(path):
 
     # Display the size and class distribution of the test dataset.
     print(f"Test examples: {len(dataframe)}")
-
-    print(
-        f"Correct: {(dataframe['label'] == 'correct').sum()}"
-    )
-
-    print(
-        f"Incorrect: {(dataframe['label'] == 'incorrect').sum()}"
-    )
+    print(f"Correct: {(dataframe['label'] == 'correct').sum()}")
+    print(f"Incorrect: {(dataframe['label'] == 'incorrect').sum()}")
 
     return dataframe
 
@@ -235,9 +247,9 @@ def load_test_data(path):
 
 def run_predictions(dataframe, model_path, batch_size):
     """
-    Run predict.py on the ScaLA test dataset.
+    Run predict_scala.py on the ScaLA test dataset.
 
-    Since predict.py expects JSONL rather than Parquet,
+    Since predict_scala.py expects JSONL rather than Parquet,
     temporary JSONL files are created.
 
     Returns:
@@ -279,7 +291,7 @@ def run_predictions(dataframe, model_path, batch_size):
         output_file = temp_dir / "test_predictions.jsonl"
 
         # Convert the Parquet test data into the JSONL format
-        # required by predict.py.
+        # required by predict_scala.py.
         with open(input_file, "w", encoding="utf-8") as file:
 
             # Preserve the generated IDs and original sentence order.
@@ -351,7 +363,13 @@ def run_predictions(dataframe, model_path, batch_size):
                 if not line.strip():
                     continue
 
-                record = json.loads(line)
+                try:
+                    record = json.loads(line)
+
+                except json.JSONDecodeError as error:
+                    raise ValueError(
+                        f"Invalid prediction JSON at line {line_number}."
+                    ) from error
 
                 # Each prediction must contain both an ID and a score.
                 if "id" not in record or "score" not in record:
@@ -360,7 +378,14 @@ def run_predictions(dataframe, model_path, batch_size):
                     )
 
                 identifier = str(record["id"])
-                score = float(record["score"])
+
+                try:
+                    score = float(record["score"])
+
+                except (TypeError, ValueError) as error:
+                    raise ValueError(
+                        f"Invalid prediction score for ID {identifier}."
+                    ) from error
 
                 # Reject NaN and infinite prediction values.
                 if not np.isfinite(score):
@@ -369,7 +394,7 @@ def run_predictions(dataframe, model_path, batch_size):
                     )
 
                 # Ensure that all predicted scores are within [0, 1].
-                if not 0.0 <= score <= 1.0:
+                if not MIN_SCORE <= score <= MAX_SCORE:
                     raise ValueError(
                         f"Prediction outside [0, 1] for ID {identifier}."
                     )
@@ -394,15 +419,21 @@ def calculate_metrics(dataframe, predictions):
     """
     Compare predicted scores with the ScaLA reference labels.
 
+    Continuous predictions are used for regression metrics
+    and ROC-AUC.
+
+    Binary predictions are generated using the same threshold
+    as training and used for accuracy and F-beta.
+
     Returns:
-        Dictionary containing evaluation metrics.
+        Dictionary containing all evaluation metrics.
     """
 
     # Extract the reference scores from the test dataset.
     y_true = dataframe["score"].to_numpy(dtype=float)
 
     # Retrieve predictions in exactly the same order as the reference data.
-    y_pred = np.array(
+    y_score = np.array(
         [
             predictions[identifier]
             for identifier in dataframe["id"]
@@ -411,56 +442,101 @@ def calculate_metrics(dataframe, predictions):
     )
 
     # --------------------------------------------------------
-    # Spearman correlation
+    # Convert continuous scores into binary classifications
     # --------------------------------------------------------
 
-    # Measure how well predicted scores preserve the reference ranking.
-    spearman = spearmanr(
+    # Apply the same classification threshold used during training.
+    y_pred = (
+        y_score >= SCORE_THRESHOLD
+    ).astype(int)
+
+    # Reference labels are already encoded as 0 and 1.
+    y_true_binary = y_true.astype(int)
+
+    # --------------------------------------------------------
+    # Regression metrics
+    # --------------------------------------------------------
+
+    # Calculate the average absolute difference between predictions
+    # and reference scores.
+    mae = mean_absolute_error(
         y_true,
-        y_pred
-    ).correlation
+        y_score
+    )
+
+    rmse = np.sqrt(
+        mean_squared_error(
+            y_true,
+            y_score
+        )
+    )
 
     # --------------------------------------------------------
-    # ROC-AUC
+    # Classification and agreement metrics
     # --------------------------------------------------------
 
     # ROC-AUC requires both correct and incorrect examples.
-    if len(np.unique(y_true)) == 2:
+    if len(np.unique(y_true_binary)) == 2:
 
-        # Measure the model's ability to distinguish the two classes.
+        # Use continuous scores rather than binary predictions.
+        # This measures the model's ability to rank correct sentences
+        # above incorrect sentences.
         roc_auc = roc_auc_score(
-            y_true,
-            y_pred
+            y_true_binary,
+            y_score
         )
 
     else:
         # Return NaN when the test data contains only one class.
         roc_auc = float("nan")
 
+
     # --------------------------------------------------------
-    # Regression metrics
+    # Spearman Correlation
     # --------------------------------------------------------
 
-    # Calculate the average absolute difference between predictions and targets.
-    mae = mean_absolute_error(
+    # Measure how well predicted scores preserve the reference ranking.
+    spearman = spearmanr(
         y_true,
+        y_score
+    ).correlation
+
+    # --------------------------------------------------------
+    # Classification and agreement metrics
+    # --------------------------------------------------------
+
+    # Calculate the proportion of correctly classified sentences.
+    accuracy = accuracy_score(
+        y_true_binary,
         y_pred
     )
 
-    # Calculate the square root of the average squared prediction error.
-    rmse = np.sqrt(
-        mean_squared_error(
-            y_true,
-            y_pred
-        )
+    fbeta = fbeta_score(
+        y_true_binary,
+        y_pred,
+        beta=BETA,
+        average="binary",
+        zero_division=0
     )
+
+    alpha = calculate_krippendorff_alpha(
+        y_true,
+        y_score
+    )
+
+    # --------------------------------------------------------
+    # Return evaluation metrics
+    # --------------------------------------------------------
 
     # Return all evaluation metrics in one dictionary.
     return {
         "spearman": spearman,
         "roc_auc": roc_auc,
         "mae": mae,
-        "rmse": rmse
+        "rmse": rmse,
+        "accuracy": accuracy,
+        "fbeta": fbeta,
+        "krippendorff_alpha": alpha
     }
 
 
@@ -537,29 +613,68 @@ def evaluate(input_path, model_path, batch_size):
     )
 
     # Display the evaluation summary and dataset information.
-    print("\n" + "=" * 55)
+    print("\n" + "=" * 60)
     print("                 SCALA EVALUATION")
-    print("=" * 55)
+    print("=" * 60)
+
     print(f"\nTest examples: {number_of_examples}")
     print(f"Model: {Path(model_path).name}")
+
+    print(f"Classification threshold: {SCORE_THRESHOLD}")
+    print(f"F-beta beta: {BETA}")
+
     print("\nEvaluation metrics:")
-    print("-" * 40)
+    print("-" * 45)
 
     # Print each metric with four decimal places when available.
     for name, value in metrics.items():
 
         if np.isfinite(value):
-            print(f"{name.upper():<12}: {value:.4f}")
+            print(f"{name.upper():<25}: {value:.4f}")
 
         else:
-            print(f"{name.upper():<12}: Not available")
+            print(f"{name.upper():<25}: Not available")
+
+    # --------------------------------------------------------
+    # Display classification distribution
+    # --------------------------------------------------------
+
+    # Convert scores into binary predictions using the training threshold.
+    predicted_scores = np.array(
+        [
+            predictions[identifier]
+            for identifier in dataframe["id"]
+        ],
+        dtype=float
+    )
+
+    predicted_labels = (
+        predicted_scores >= SCORE_THRESHOLD
+    ).astype(int)
+
+    print("\nClassification distribution:")
+    print("-" * 45)
+
+    print(
+        f"Predicted correct:   {np.sum(predicted_labels == 1)}"
+    )
+
+    print(
+        f"Predicted incorrect: {np.sum(predicted_labels == 0)}"
+    )
+
+    # --------------------------------------------------------
+    # Prediction performance
+    # --------------------------------------------------------
 
     # Display execution time and prediction throughput.
     print("\nPrediction performance:")
-    print("-" * 40)
+    print("-" * 45)
+
     print(f"Total time:       {elapsed:.2f} seconds")
     print(f"Samples/minute:   {samples_per_minute:.2f}")
-    print("\n" + "=" * 55)
+
+    print("\n" + "=" * 60)
 
 
 # ============================================================
@@ -597,6 +712,10 @@ if __name__ == "__main__":
 
     # Parse the supplied command-line arguments.
     args = parser.parse_args()
+
+    # Validate the batch size before starting evaluation.
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1.")
 
     # Start the complete evaluation workflow.
     evaluate(

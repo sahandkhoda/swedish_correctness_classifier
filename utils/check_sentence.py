@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 import json
 
-from predict_scala import predict
+from predict.predict_scala import predict
 
 ROOT_DIR = Path(__file__).resolve().parent
 

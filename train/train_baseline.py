@@ -38,7 +38,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 
 from transformers import set_seed
-from predict_baseline import (
+from predict.predict_baseline import (
     load_encoder,
     embed
 )
