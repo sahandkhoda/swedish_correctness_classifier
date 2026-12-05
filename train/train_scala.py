@@ -1,116 +1,94 @@
 """
-Swedish Grammaticality Scoring - ScaLA Training
+SWEDISH GRAMMATICALITY SCORING - SCALA TRAINING
 
 Training pipeline:
-    1. Load the ScaLA Swedish dataset from Parquet files.
+
+    1. Load the ScaLA Swedish dataset.
     2. Validate text, labels and corruption metadata.
     3. Convert grammaticality labels into numerical scores.
     4. Split the data into training and validation sets.
-    5. Extract sentence embeddings using ModernBERT.
-    6. Train an SVR regression model.
-    7. Evaluate the model and save the trained pipeline.
+    5. Load the pretrained ModernBERT encoder.
+    6. Extract sentence embeddings.
+    7. Train an SVR regression model.
+    8. Evaluate the model.
+    9. Save the trained pipeline.
 
-The ModernBERT encoder is used as a frozen feature extractor.
+ModernBERT is used as a frozen feature extractor.
+
 Only StandardScaler and SVR are fitted.
 
-Corruption type is retained for dataset analysis, but is NOT
-provided to the model as an input feature. At prediction time,
-the corruption type of an unseen sentence is unknown.
-
-
-=======================================================
-             VALIDATION RESULTS
-=======================================================
-SPEARMAN              : 0.5662
-ROC_AUC               : 0.8267
-MAE                   : 0.3268
-RMSE                  : 0.4118
-ACCURACY              : 0.7344
-F0.5                  : 0.7386
-KRIPPENDORFF_ALPHA    : 0.4695
-=======================================================
-
-Training completed.
-----------------------------------------
-Training examples: 1024
-Validation examples: 256
+Corruption type is retained for dataset analysis,
+but is NOT provided to the model as an input feature.
 """
+
 
 # ============================================================
 # 1. IMPORT LIBRARIES
 # ============================================================
 
-import numpy as np          # numerical operations and array handling
-import pandas as pd         # data manipulation and Parquet file reading
-import joblib               # save and load trained models
+import numpy as np
+import pandas as pd
+import joblib
 
-from sklearn.model_selection import train_test_split    # split data into training and validation sets
-from sklearn.pipeline import make_pipeline              # create a machine learning pipeline
-from sklearn.preprocessing import StandardScaler        # standardize features
-from sklearn.svm import SVR                             # support vector regression model
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVR
+
+from transformers import set_seed
 
 
-from transformers import set_seed   # random seed for reproducibility
-
-from utils.data_loader.scala_loader import scala_loader
-from utils.extract_embeddings import extract_embeddings
-from utils.calculate_metrics import calculate_metrics
-from utils.directories import (
-    ROOT_DIR,
-    DATA_DIR
+# Shared configuration.
+from utils.config import (
+    TRAIN_FILE,
+    VALIDATION_FILE,
+    FULL_TRAIN_FILE,
+    OUTPUT_MODEL,
+    VALIDATION_SIZE,
+    SVR_C,
+    BETA,
+    SEED,
+    SCORE_THRESHOLD
 )
 
-from predict.predict_scala import load_encoder
+# Dataset-specific loader.
+from utils.data_loader.scala_loader import scala_loader
+
+# Shared ModernBERT functionality.
+from utils.encoder import (
+    load_encoder,
+    embed
+)
+
+# Shared evaluation metrics.
+from utils.calculate_metrics import calculate_metrics
 
 
 # ============================================================
-# 2. CONFIGURATION
+# 2. SPLIT TRAINING AND VALIDATION DATA
 # ============================================================
 
-# Download the ScaLa dataset (Swedish) from: 
-#   https://huggingface.co/datasets/alexandrainst/scala/tree/main/sv
-
-# ScaLA provides separate training and validation Parquet files.
-TRAIN_FILE = DATA_DIR / "scala" / "train-00000-of-00001.parquet"
-VALIDATION_FILE = DATA_DIR / "scala" / "val-00000-of-00001.parquet"
-
-# Fallback training file if the regular training file is absent.
-FULL_TRAIN_FILE = DATA_DIR / "scala" / "full_train-00000-of-00001.parquet"
-
-# Save the trained regression pipeline.
-OUTPUT_FILE = ROOT_DIR / "svr" / "svr.joblib_scala"
-
-# The proportion of the dataset to use for validation.
-# OBS! Used only if no official validation file is available.
-VALIDATION_SIZE = 0.2       # 20% of the data is used for validation
-
-# SVR regularization parameter.
-#   higher ==> less regularization ==> model may overfit (less general)
-#   higher ==> more regularization ==> model may underfit (more general)
-SVR_C = 1.0     # modarate regularization
-
-# F-beta configuration.
-BETA = 1.0      # equal importance to precision and recall
-
-# Reproducibility.
-SEED = 42
-set_seed(SEED)
-
-
-# ============================================================
-# 3. SPLIT TRAINING AND VALIDATION DATA
-# ============================================================
-
-def split_data(train_rows, valid_rows=None):
+def split_data(
+    train_rows,
+    valid_rows=None
+):
     """
     Prepare training and validation datasets.
 
-    If an official validation dataset is available, use it
-    directly rather than randomly splitting the training data; 
-    otherwise, create an internal stratified split based on
-    the correct/incorrect labels.
+    If an official validation dataset is available,
+    use it directly.
+
+    Otherwise, create an internal stratified split
+    based on the correct/incorrect labels.
 
     Corruption metadata is NOT used as an input feature.
+
+    Returns:
+        train_rows:
+            Training examples.
+
+        valid_rows:
+            Validation examples.
     """
 
     # --------------------------------------------------------
@@ -119,10 +97,17 @@ def split_data(train_rows, valid_rows=None):
 
     if valid_rows is not None:
 
-        print("\nUsing the official ScaLA validation split.")
+        print(
+            "\nUsing the official ScaLA validation split."
+        )
 
-        print(f"Training examples: {len(train_rows)}")
-        print(f"Validation examples: {len(valid_rows)}")
+        print(
+            f"Training examples: {len(train_rows)}"
+        )
+
+        print(
+            f"Validation examples: {len(valid_rows)}"
+        )
 
         return train_rows, valid_rows
 
@@ -135,12 +120,18 @@ def split_data(train_rows, valid_rows=None):
         "Creating an internal validation split."
     )
 
-    labels = [row["label"] for row in train_rows]
+    labels = [
+        row["label"]
+        for row in train_rows
+    ]
 
     # Stratification preserves the class distribution.
-    # It requires enough examples from each class.
-    class_counts = pd.Series(labels).value_counts()
+    class_counts = pd.Series(
+        labels
+    ).value_counts()
 
+    # Stratification requires enough examples from
+    # each class to create both subsets.
     can_stratify = (
         len(class_counts) == 2
         and class_counts.min() >= 2
@@ -153,26 +144,39 @@ def split_data(train_rows, valid_rows=None):
         stratify=labels if can_stratify else None
     )
 
-    print(f"Training examples: {len(train_rows)}")
-    print(f"Validation examples: {len(valid_rows)}")
+    print(
+        f"Training examples: {len(train_rows)}"
+    )
+
+    print(
+        f"Validation examples: {len(valid_rows)}"
+    )
 
     return train_rows, valid_rows
 
 
-
 # ============================================================
-# 4. TRAIN THE SVR MODEL
+# 3. TRAIN THE SVR MODEL
 # ============================================================
 
 def train():
 
     # --------------------------------------------------------
-    # Load training datasets
+    # Set random seed
+    # --------------------------------------------------------
+
+    # Ensure reproducibility of the training workflow.
+    set_seed(SEED)
+
+    # --------------------------------------------------------
+    # Load training dataset
     # --------------------------------------------------------
 
     if TRAIN_FILE.exists():
 
-        train_rows = scala_loader(TRAIN_FILE)
+        train_rows = scala_loader(
+            TRAIN_FILE
+        )
 
     elif FULL_TRAIN_FILE.exists():
 
@@ -181,7 +185,9 @@ def train():
             "Using full_train instead."
         )
 
-        train_rows = scala_loader(FULL_TRAIN_FILE)
+        train_rows = scala_loader(
+            FULL_TRAIN_FILE
+        )
 
     else:
 
@@ -190,15 +196,18 @@ def train():
             "Check the directory and dataset paths."
         )
 
-
     # --------------------------------------------------------
-    # Load official validation data if available
+    # Load official validation dataset if available
     # --------------------------------------------------------
 
     if VALIDATION_FILE.exists():
-        valid_rows = scala_loader(VALIDATION_FILE)
+
+        valid_rows = scala_loader(
+            VALIDATION_FILE
+        )
 
     else:
+
         valid_rows = None
 
     # Prepare the training and validation datasets.
@@ -207,57 +216,87 @@ def train():
         valid_rows
     )
 
-
     # --------------------------------------------------------
     # Load pretrained ModernBERT
     # --------------------------------------------------------
 
-    print("\nLoading pretrained ModernBERT...")
-
-    tok, model = load_encoder()
-
-
-    # --------------------------------------------------------
-    # Extract embeddings
-    # --------------------------------------------------------
-
-    print("\nExtracting training embeddings...")
-
-    X_train = extract_embeddings(
-        train_rows,
-        tok,
-        model
+    print(
+        "\nLoading pretrained ModernBERT..."
     )
 
-    print("\nExtracting validation embeddings...")
+    tokenizer, encoder = load_encoder()
 
-    X_valid = extract_embeddings(
-        valid_rows,
-        tok,
-        model
+    # --------------------------------------------------------
+    # Extract training embeddings
+    # --------------------------------------------------------
+
+    print(
+        "\nExtracting training embeddings..."
     )
 
+    # Only sentence text is passed to ModernBERT.
+    # Labels and corruption metadata are excluded.
+    train_texts = [
+        row["text"]
+        for row in train_rows
+    ]
+
+    X_train = embed(
+        train_texts,
+        tokenizer,
+        encoder
+    )
+
+    # --------------------------------------------------------
+    # Extract validation embeddings
+    # --------------------------------------------------------
+
+    print(
+        "\nExtracting validation embeddings..."
+    )
+
+    valid_texts = [
+        row["text"]
+        for row in valid_rows
+    ]
+
+    X_valid = embed(
+        valid_texts,
+        tokenizer,
+        encoder
+    )
 
     # --------------------------------------------------------
     # Prepare numerical targets
     # --------------------------------------------------------
 
+    # Convert the grammaticality labels into numerical scores.
     y_train = np.array(
-        [row["score"] for row in train_rows],
+        [
+            row["score"]
+            for row in train_rows
+        ],
         dtype=np.float32
     )
 
     y_valid = np.array(
-        [row["score"] for row in valid_rows],
+        [
+            row["score"]
+            for row in valid_rows
+        ],
         dtype=np.float32
     )
 
-    print(f"\nTraining embedding shape: {X_train.shape}")
-    print(f"Validation embedding shape: {X_valid.shape}")
+    print(
+        f"\nTraining embedding shape: {X_train.shape}"
+    )
 
+    print(
+        f"Validation embedding shape: {X_valid.shape}"
+    )
 
     # --------------------------------------------------------
-    # Build the regression pipeline
+    # Build regression pipeline
     # --------------------------------------------------------
 
     # StandardScaler:
@@ -271,40 +310,55 @@ def train():
     # uses exactly the same preprocessing as training.
 
     regressor = make_pipeline(
+
         StandardScaler(),
+
         SVR(
             C=SVR_C,
             kernel="rbf"
         )
-    )
 
+    )
 
     # --------------------------------------------------------
     # Train the model
     # --------------------------------------------------------
 
-    print("\nTraining SVR model...")
+    print(
+        "\nTraining SVR model..."
+    )
 
     regressor.fit(
         X_train,
         y_train
     )
 
-
     # --------------------------------------------------------
-    # Evaluate the model
+    # Evaluate the model on validation data
     # --------------------------------------------------------
 
-    print("\nEvaluating model...")
-    
-    # Predict grammaticality scores.
-    predictions = regressor.predict(X_valid)
+    print(
+        "\nEvaluating model..."
+    )
 
-    # Calculate validation metrics.
+    # Generate continuous grammaticality predictions.
+    predictions = regressor.predict(
+        X_valid
+    )
+
+    # Calculate all evaluation metrics.
+    # The same function is also used during final evaluation.
     metrics = calculate_metrics(
         predictions,
-        y_valid
+        y_valid,
+        score_threshold=SCORE_THRESHOLD,
+        beta=BETA
     )
+
+    # --------------------------------------------------------
+    # Display validation results
+    # --------------------------------------------------------
+
     print("\n" + "=" * 55)
     print("             VALIDATION RESULTS")
     print("=" * 55)
@@ -312,44 +366,70 @@ def train():
     for name, value in metrics.items():
 
         if np.isfinite(value):
-            print(f"{name.upper():<22}: {value:.4f}")
+
+            print(
+                f"{name.upper():<22}: {value:.4f}"
+            )
 
         else:
-            print(f"{name.upper():<22}: Not available")
+
+            print(
+                f"{name.upper():<22}: Not available"
+            )
 
     print("=" * 55)
 
-
     # --------------------------------------------------------
-    # Save the trained model
+    # Save trained model
     # --------------------------------------------------------
 
     # Ensure that the output directory exists.
-    OUTPUT_FILE.parent.mkdir(
+    OUTPUT_MODEL.parent.mkdir(
         parents=True,
         exist_ok=True
     )
 
+    # Save the complete StandardScaler + SVR pipeline.
     joblib.dump(
         regressor,
-        OUTPUT_FILE
+        OUTPUT_MODEL
     )
 
-    print("\nTraining completed.")
+    # --------------------------------------------------------
+    # Training summary
+    # --------------------------------------------------------
+
+    print(
+        "\nTraining completed."
+    )
+
     print("-" * 40)
 
-    print(f"Training examples: {len(train_rows)}")
-    print(f"Validation examples: {len(valid_rows)}")
+    print(
+        f"Training examples: {len(train_rows)}"
+    )
 
-    print(f"Model saved to: {OUTPUT_FILE}")
+    print(
+        f"Validation examples: {len(valid_rows)}"
+    )
 
-    print("\nFinal model:")
-    print("ModernBERT embeddings -> StandardScaler -> SVR")
+    print(
+        f"Model saved to: {OUTPUT_MODEL}"
+    )
+
+    print(
+        "\nFinal model:"
+    )
+
+    print(
+        "ModernBERT embeddings -> StandardScaler -> SVR"
+    )
 
 
 # ============================================================
-# 9. RUN TRAINING
+# 4. RUN TRAINING
 # ============================================================
 
 if __name__ == "__main__":
+
     train()

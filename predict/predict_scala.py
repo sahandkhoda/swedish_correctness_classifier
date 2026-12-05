@@ -1,20 +1,28 @@
-
 """
-Swedish Grammaticality Prediction - ScaLA
+SWEDISH GRAMMATICALITY PREDICTION - SCALA
 
-Loads a trained SVR model and predicts grammaticality scores
-for Swedish sentences.
+Loads a trained SVR model and predicts grammaticality
+scores for Swedish sentences.
 
-Pipeline:
+Prediction pipeline:
+
+    1. Load the pretrained ModernBERT encoder.
+    2. Extract sentence embeddings.
+    3. Load the trained ScaLA SVR pipeline.
+    4. Predict continuous grammaticality scores.
+    5. Clip scores to the range [0, 1].
+
+Standalone prediction:
+
     1. Read sentences from a JSONL file.
-    2. Load the pretrained ModernBERT encoder.
-    3. Extract sentence embeddings.
-    4. Load the trained ScaLA SVR pipeline.
-    5. Predict continuous grammaticality scores.
-    6. Clip scores to the range [0, 1].
-    7. Convert scores into binary predictions using the
-       same threshold as training.
-    8. Save predictions as JSONL.
+    2. Generate predictions using predict_texts().
+    3. Convert scores into binary predictions.
+    4. Save predictions as JSONL.
+
+The predict_texts() function is shared with evaluate_scala.py.
+
+This ensures that standalone prediction and evaluation
+use exactly the same prediction implementation.
 
 Score interpretation:
     0.0 = Incorrect
@@ -25,193 +33,187 @@ Classification threshold:
     Score <  0.5 = Incorrect
 
 The corruption_type field is not required during prediction.
-It is metadata from the training dataset, not a model feature.
+It is dataset metadata, not a model feature.
 """
+
 
 # ============================================================
 # 1. IMPORT LIBRARIES
 # ============================================================
 
-from pathlib import Path    # file and directory path handling
-import numpy as np          # numerical operations and array handling
-import json                 # JSONL input and output handling
-import argparse             # command-line arguments
+from pathlib import Path
 
-import torch                # neural network operations
-import joblib               # loading the trained SVR pipeline
+import numpy as np
+import json
+import argparse
+import joblib
 
-from torch.utils.data import DataLoader
-
-from transformers import (
-    AutoTokenizer,
-    AutoModel
+# Shared configuration.
+from utils.config import (
+    ROOT_DIR,
+    OUTPUT_MODEL,
+    OUTPUT_SCORES,
+    BATCH_SIZE,
+    MIN_SCORE,
+    MAX_SCORE,
+    SCORE_THRESHOLD
 )
 
-from utils.directories import (
-    ROOT_DIR                # root directory
+# Shared encoder functionality.
+from utils.encoder import (
+    load_encoder,
+    embed
 )
 
 
 # ============================================================
-# 2. CONFIGURATION
+# 2. DEFAULT MODEL PATH
 # ============================================================
 
-# Same pretrained encoder used during ScaLA training.
-MODEL_NAME = "AI-Sweden-Models/ModernBERT-large"
-
-# Use GPU when available; otherwise use CPU.
-DEVICE = torch.device(
-    "cuda" if torch.cuda.is_available() else "cpu"
-)
-
-# Default model produced by train_scala.py.
-DEFAULT_MODEL = ROOT_DIR / "svr" / "svr.joblib_scala"
-
-# Keep these settings consistent with training.
-MAX_LENGTH = 128
-
-# Numerical score limits.
-MIN_SCORE = 0.0
-MAX_SCORE = 1.0
-
-# Binary classification threshold for ROC-AUC evaluation.
-SCORE_THRESHOLD = 0.5
-
-# Embedding extraction configuration.
-# Balances processing speed and memory usage.
-# Improves GPU utilization by processing multiple sentences simultaneously.
-BATCH_SIZE = 16
-
-# These are the fields required to train the model.
-# corruption_type is intentionally NOT required because
-# it is nullable and is not used as a model input.
-REQUIRED_FIELDS = ("text", "label")
+# The default SVR model produced by train_scala.py.
+DEFAULT_MODEL = OUTPUT_MODEL
 
 
 # ============================================================
-# 3. LOAD MODERNBERT
+# 3. SHARED PREDICTION FUNCTION
 # ============================================================
 
-def load_encoder():
+def predict_texts(
+    texts,
+    model_path=DEFAULT_MODEL,
+    batch_size=BATCH_SIZE
+):
     """
-    Load the pretrained ModernBERT tokenizer and encoder.
+    Generate grammaticality scores directly from sentences.
 
-    The tokenizer converts Swedish sentences into tokens.
+    This is the shared prediction pipeline.
 
-    The encoder is used as a frozen feature extractor to
-    generate contextual representations. Its weights are 
-    not updated during prediction. Keeping the encoder 
-    frozen makes training considerably faster and 
-    preserves the existing prediction pipeline.
+    It is used by:
+        - predict()
+        - evaluate_scala.py
 
+    The function performs:
+        1. Loading ModernBERT.
+        2. Extracting sentence embeddings.
+        3. Loading the trained SVR pipeline.
+        4. Generating predictions.
+        5. Clipping predictions to [0, 1].
+
+    Parameters:
+        texts:
+            List of Swedish sentences.
+
+        model_path:
+            Path to the trained SVR pipeline.
+
+        batch_size:
+            Number of sentences processed per batch.
 
     Returns:
-        tokenizer: ModernBERT tokenizer.
-        model: ModernBERT encoder in evaluation mode.
+        NumPy array containing predicted scores in [0, 1].
     """
 
-    print(f"Loading encoder: {MODEL_NAME}")
+    # --------------------------------------------------------
+    # Validate input
+    # --------------------------------------------------------
 
-    # Load the tokenizer and pretrained encoder.
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-
-    model = AutoModel.from_pretrained(MODEL_NAME)
-
-    # Move the encoder to the selected device and disable
-    # training behaviour.
-    model = model.to(DEVICE)
-    model.eval()
-
-    return tokenizer, model
-
-
-# ============================================================
-# 4. EXTRACT SENTENCE EMBEDDINGS
-# ============================================================
-
-# Disable gradient calculations because the encoder is frozen.
-@torch.no_grad()
-def embed(texts, tokenizer, model, batch_size=BATCH_SIZE):
-    """
-    Convert sentences into ModernBERT embeddings.
-
-    Each sentence is tokenized and passed through ModernBERT.
-
-    Mean pooling is applied over the real tokens only.
-    Padding tokens are excluded using the attention mask.
-
-    This is the same embedding approach used during training.
-
-    Args:
-        texts: List of Swedish sentences.
-        tokenizer: ModernBERT tokenizer.
-        model: Pretrained ModernBERT encoder.
-        batch_size: Number of sentences processed per batch.
-
-    Returns:
-        NumPy array containing one embedding per sentence.
-    """
-
-    # Validate the input before starting embedding extraction.
     if not texts:
-        raise ValueError("No sentences were provided for embedding.")
+
+        raise ValueError(
+            "No sentences were provided for prediction."
+        )
 
     if batch_size < 1:
-        raise ValueError("Batch size must be at least 1.")
 
-    embeddings = []
-
-    # Tokenize each batch and pad sentences to equal length.
-    def collate(batch):
-        return tokenizer(
-            batch,
-            padding=True,
-            truncation=True,
-            max_length=MAX_LENGTH,
-            return_tensors="pt"
+        raise ValueError(
+            "Batch size must be at least 1."
         )
 
-    # Divide the input sentences into manageable batches.
-    loader = DataLoader(
-        texts,
-        batch_size=batch_size,
-        collate_fn=collate
+    # --------------------------------------------------------
+    # Load ModernBERT
+    # --------------------------------------------------------
+
+    print(
+        "\nLoading ModernBERT..."
     )
 
-    for batch in loader:
+    tokenizer, encoder = load_encoder()
 
-        # Move tokenized inputs to the selected device.
-        input_ids = batch["input_ids"].to(DEVICE)
-        attention_mask = batch["attention_mask"].to(DEVICE)
+    # --------------------------------------------------------
+    # Extract sentence embeddings
+    # --------------------------------------------------------
 
-        # Extract contextual token representations.
-        outputs = model(
-            input_ids=input_ids,
-            attention_mask=attention_mask
+    print(
+        "\nExtracting sentence embeddings..."
+    )
+
+    embeddings = embed(
+        texts,
+        tokenizer,
+        encoder,
+        batch_size
+    )
+
+    # --------------------------------------------------------
+    # Load trained SVR pipeline
+    # --------------------------------------------------------
+
+    model_path = Path(model_path)
+
+    # Resolve relative model paths from the project root.
+    if not model_path.is_absolute():
+
+        model_path = ROOT_DIR / model_path
+
+    # Ensure that the requested model exists.
+    if not model_path.is_file():
+
+        raise FileNotFoundError(
+            f"Trained model not found: {model_path}\n"
+            "Run train_scala.py before prediction."
         )
 
-        hidden_states = outputs.last_hidden_state.float()
+    print(
+        f"\nLoading trained model: {model_path.name}"
+    )
 
-        # Expand the attention mask to match embedding dimensions.
-        mask = attention_mask.unsqueeze(-1).float()
+    # Load the complete pipeline.
+    # This includes StandardScaler and SVR.
+    regressor = joblib.load(
+        model_path
+    )
 
-        # Mean pooling over non-padding tokens.
-        sentence_embeddings = (
-            (hidden_states * mask).sum(dim=1)
-            / mask.sum(dim=1).clamp(min=1e-9)
-        )
+    # --------------------------------------------------------
+    # Generate predictions
+    # --------------------------------------------------------
 
-        # Store embeddings on the CPU to reduce GPU memory usage.
-        embeddings.append(
-            sentence_embeddings.cpu()
-        )
+    print(
+        "\nPredicting grammaticality scores..."
+    )
 
-    # Combine all batches into one NumPy array.
-    return torch.cat(embeddings, dim=0).numpy()
+    predictions = regressor.predict(
+        embeddings
+    )
+
+    # --------------------------------------------------------
+    # Clip predictions
+    # --------------------------------------------------------
+
+    # SVR is a regression model and can produce values
+    # outside the intended grammaticality score range.
+    #
+    # Restrict all predictions to [0, 1].
+    predictions = np.clip(
+        predictions,
+        MIN_SCORE,
+        MAX_SCORE
+    )
+
+    return predictions
 
 
 # ============================================================
-# 5. LOAD INPUT DATA
+# 4. LOAD INPUT DATA
 # ============================================================
 
 def load_input(path):
@@ -219,6 +221,7 @@ def load_input(path):
     Read and validate a JSONL input file.
 
     Expected format:
+
         {"id": 1, "text": "Swedish sentence."}
 
     Returns:
@@ -228,18 +231,30 @@ def load_input(path):
     path = Path(path)
 
     # Ensure that the specified input file exists.
-    if not path.exists():
+    if not path.is_file():
+
         raise FileNotFoundError(
             f"Input file not found: {path}"
         )
 
     rows = []
+
     identifiers = set()
 
-    # Read the JSONL file one record at a time.
-    with open(path, "r", encoding="utf-8") as file:
+    # --------------------------------------------------------
+    # Read JSONL file
+    # --------------------------------------------------------
 
-        for line_number, line in enumerate(file, start=1):
+    with open(
+        path,
+        "r",
+        encoding="utf-8"
+    ) as file:
+
+        for line_number, line in enumerate(
+            file,
+            start=1
+        ):
 
             # Ignore empty lines.
             if not line.strip():
@@ -247,52 +262,74 @@ def load_input(path):
 
             # Parse each line as an individual JSON object.
             try:
+
                 row = json.loads(line)
 
             except json.JSONDecodeError as error:
+
                 raise ValueError(
                     f"Invalid JSON at line {line_number}."
                 ) from error
 
             # Every record must have an identifier.
-            if "id" not in row:
+            if (
+                not isinstance(row, dict)
+                or "id" not in row
+            ):
+
                 raise ValueError(
-                    f"Missing 'id' at line {line_number}."
+                    f"Missing or invalid 'id' at line {line_number}."
                 )
 
             # Ensure that the sentence is represented as a string.
-            if not isinstance(row.get("text"), str):
+            if not isinstance(
+                row.get("text"),
+                str
+            ):
+
                 raise ValueError(
                     f"Missing or invalid 'text' at line {line_number}."
                 )
 
-            # Reject sentences containing only whitespace.
+            # Remove leading and trailing whitespace.
             text = row["text"].strip()
 
             if not text:
+
                 raise ValueError(
                     f"Empty sentence at line {line_number}."
                 )
 
             # Convert IDs to strings for consistent matching.
-            identifier = str(row["id"])
+            identifier = str(
+                row["id"]
+            )
 
-            # Prevent duplicate IDs from causing ambiguous predictions.
+            # Prevent duplicate IDs.
             if identifier in identifiers:
+
                 raise ValueError(
-                    f"Duplicate ID at line {line_number}: {identifier}"
+                    f"Duplicate ID at line {line_number}: "
+                    f"{identifier}"
                 )
 
             identifiers.add(identifier)
 
-            # Store only the identifier and validated sentence.
+            # Store only the ID and validated sentence.
             rows.append({
+
                 "id": identifier,
+
                 "text": text
+
             })
 
-    # Prevent prediction from running on an empty dataset.
+    # --------------------------------------------------------
+    # Validate dataset
+    # --------------------------------------------------------
+
     if not rows:
+
         raise ValueError(
             "The input file contains no valid sentences."
         )
@@ -301,105 +338,79 @@ def load_input(path):
 
 
 # ============================================================
-# 6. MAIN PREDICTION FUNCTION
+# 5. STANDALONE PREDICTION FUNCTION
 # ============================================================
 
-def predict(input_path, output_path, model_path, batch_size=BATCH_SIZE):
+def predict(
+    input_path,
+    output_path,
+    model_path=DEFAULT_MODEL,
+    batch_size=BATCH_SIZE
+):
     """
-    Generate grammaticality predictions.
+    Generate grammaticality predictions from a JSONL file.
 
-    The saved ScaLA pipeline already contains:
-        StandardScaler -> SVR
+    Uses predict_texts() for the actual prediction pipeline.
 
-    Therefore, embeddings must be passed directly to the
-    loaded pipeline without additional preprocessing.
+    This function handles:
 
-    Returns:
-        Predictions are saved as JSONL.
+        1. Loading and validating input sentences.
+        2. Generating predictions.
+        3. Converting scores into binary classifications.
+        4. Saving predictions as JSONL.
+
+    Parameters:
+        input_path:
+            JSONL file containing sentence IDs and text.
+
+        output_path:
+            Destination for the prediction JSONL file.
+
+        model_path:
+            Trained SVR pipeline.
+
+        batch_size:
+            Number of sentences processed per batch.
     """
 
     # --------------------------------------------------------
     # Load input sentences
     # --------------------------------------------------------
 
-    print("\nLoading input data...")
-
-    # Read and validate the input JSONL file.
-    rows = load_input(input_path)
-
-    # Extract the sentences while preserving their original order.
-    texts = [row["text"] for row in rows]
-
-    print(f"Loaded sentences: {len(texts)}")
-
-    # --------------------------------------------------------
-    # Load ModernBERT
-    # --------------------------------------------------------
-
-    # Initialize the tokenizer and frozen encoder.
-    tokenizer, encoder = load_encoder()
-
-    # --------------------------------------------------------
-    # Extract embeddings
-    # --------------------------------------------------------
-
-    print("\nExtracting sentence embeddings...")
-
-    # Convert sentences into the same embeddings used during training.
-    embeddings = embed(
-        texts,
-        tokenizer,
-        encoder,
-        batch_size
+    print(
+        "\nLoading input data..."
     )
 
-    print(f"Embedding shape: {embeddings.shape}")
+    rows = load_input(
+        input_path
+    )
 
-    # --------------------------------------------------------
-    # Load trained ScaLA regression pipeline
-    # --------------------------------------------------------
+    # Extract sentences while preserving their original order.
+    texts = [
+        row["text"]
+        for row in rows
+    ]
 
-    # Resolve relative model paths from the script directory.
-    model_path = Path(model_path)
-
-    if not model_path.is_absolute():
-        model_path = ROOT_DIR / model_path
-
-    # Ensure that training has produced the requested model.
-    if not model_path.exists():
-        raise FileNotFoundError(
-            f"Trained model not found: {model_path}\n"
-            "Run train_scala.py before prediction."
-        )
-
-    print(f"\nLoading trained model: {model_path.name}")
-
-    # Load the complete pipeline, including StandardScaler and SVR.
-    regressor = joblib.load(model_path)
+    print(
+        f"Loaded sentences: {len(texts)}"
+    )
 
     # --------------------------------------------------------
     # Generate predictions
     # --------------------------------------------------------
 
-    print("\nPredicting grammaticality scores...")
-
-    # Predict a continuous grammaticality score for each sentence.
-    predictions = regressor.predict(embeddings)
-
-    # SVR is a regression model and can produce values outside
-    # the intended grammaticality score range.
-    # Restrict all predictions to the interval [0, 1].
-    predictions = np.clip(
-        predictions,
-        MIN_SCORE,
-        MAX_SCORE
+    # Reuse the shared prediction function.
+    predictions = predict_texts(
+        texts,
+        model_path,
+        batch_size
     )
 
     # --------------------------------------------------------
     # Convert scores into binary classifications
     # --------------------------------------------------------
 
-    # Apply the same threshold used during training.
+    # Apply the same threshold used during evaluation.
     predicted_labels = np.where(
         predictions >= SCORE_THRESHOLD,
         "correct",
@@ -412,16 +423,21 @@ def predict(input_path, output_path, model_path, batch_size=BATCH_SIZE):
 
     output_path = Path(output_path)
 
-    # Create the output directory if it does not already exist.
+    # Create the output directory if it does not exist.
     output_path.parent.mkdir(
         parents=True,
         exist_ok=True
     )
 
     # Write one prediction record per line in JSONL format.
-    with open(output_path, "w", encoding="utf-8") as file:
+    with open(
+        output_path,
+        "w",
+        encoding="utf-8"
+    ) as file:
 
-        # Preserve the original IDs when pairing sentences with scores.
+        # Preserve the original IDs when pairing sentences
+        # with their corresponding predictions.
         for row, score, label in zip(
             rows,
             predictions,
@@ -429,19 +445,38 @@ def predict(input_path, output_path, model_path, batch_size=BATCH_SIZE):
         ):
 
             result = {
+
                 "id": row["id"],
+
                 "score": float(score),
+
                 "predicted_label": str(label)
+
             }
 
-            # Convert the prediction to a JSON-compatible record.
+            # Convert the prediction into a JSON-compatible record.
             file.write(
-                json.dumps(result, ensure_ascii=False) + "\n"
+                json.dumps(
+                    result,
+                    ensure_ascii=False
+                ) + "\n"
             )
 
-    print("\nPrediction completed.")
-    print(f"Predictions saved to: {output_path}")
-    print(f"Number of predictions: {len(predictions)}")
+    # --------------------------------------------------------
+    # Display results
+    # --------------------------------------------------------
+
+    print(
+        "\nPrediction completed."
+    )
+
+    print(
+        f"Predictions saved to: {output_path}"
+    )
+
+    print(
+        f"Number of predictions: {len(predictions)}"
+    )
 
     # Display the predicted class distribution.
     print(
@@ -456,12 +491,12 @@ def predict(input_path, output_path, model_path, batch_size=BATCH_SIZE):
 
 
 # ============================================================
-# 7. COMMAND-LINE INTERFACE
+# 6. COMMAND-LINE INTERFACE
 # ============================================================
 
 if __name__ == "__main__":
 
-    # Define the command-line arguments for prediction.
+    # Define command-line arguments.
     parser = argparse.ArgumentParser(
         description="Predict Swedish grammaticality using ScaLA."
     )
@@ -473,11 +508,11 @@ if __name__ == "__main__":
         help="Input JSONL file containing id and text."
     )
 
-    # Destination for the generated prediction JSONL file.
+    # Destination for generated predictions.
     parser.add_argument(
         "--output",
-        required=True,
-        help="Output JSONL file containing id, score and predicted_label."
+        default=str(OUTPUT_SCORES),
+        help="Output JSONL file containing predictions."
     )
 
     # Allow a custom trained model path.
@@ -487,7 +522,7 @@ if __name__ == "__main__":
         help="Path to the trained ScaLA SVR pipeline."
     )
 
-    # Allow the batch size to be adjusted from the command line.
+    # Allow the batch size to be adjusted.
     parser.add_argument(
         "--batch-size",
         type=int,
@@ -495,58 +530,20 @@ if __name__ == "__main__":
         help="Number of sentences processed per batch."
     )
 
-    # Parse the supplied command-line arguments.
+    # Parse arguments.
     args = parser.parse_args()
 
-    # Start the prediction pipeline using the provided arguments.
+    # Validate batch size.
+    if args.batch_size < 1:
+
+        parser.error(
+            "--batch-size must be at least 1."
+        )
+
+    # Start prediction.
     predict(
         input_path=args.input,
         output_path=args.output,
         model_path=args.model,
         batch_size=args.batch_size
     )
-
-
-def predict_texts(texts, model_path=DEFAULT_MODEL, batch_size=BATCH_SIZE):
-    """
-    Generate grammaticality scores directly from a list of sentences.
-
-    Returns:
-        NumPy array containing predicted scores in [0, 1].
-    """
-
-    # Load ModernBERT
-    tokenizer, encoder = load_encoder()
-
-    # Extract sentence embeddings
-    embeddings = embed(
-        texts,
-        tokenizer,
-        encoder,
-        batch_size
-    )
-
-    # Load trained SVR pipeline
-    model_path = Path(model_path)
-
-    if not model_path.is_absolute():
-        model_path = ROOT_DIR / model_path
-
-    if not model_path.exists():
-        raise FileNotFoundError(
-            f"Trained model not found: {model_path}"
-        )
-
-    regressor = joblib.load(model_path)
-
-    # Generate predictions
-    predictions = regressor.predict(embeddings)
-
-    # Restrict scores to [0, 1]
-    predictions = np.clip(
-        predictions,
-        MIN_SCORE,
-        MAX_SCORE
-    )
-
-    return predictions

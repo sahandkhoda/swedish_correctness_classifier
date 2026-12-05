@@ -1,7 +1,8 @@
+
 """
 DATA LOADING AND VALIDATION: SCALA
 
-This module handles loading and validating the ScaLa
+This module handles loading and validating the ScaLA
 Swedish grammaticality dataset.
 
 The dataset is provided in Parquet format.
@@ -15,36 +16,42 @@ The loader:
     6. Calculates dataset statistics.
 """
 
+
 # ============================================================
 # 1. IMPORT LIBRARIES
 # ============================================================
 
-from pathlib import Path    # file and directory path handling
+from pathlib import Path
 
-import pandas as pd         # Parquet file reading and data manipulation
+import pandas as pd
 
 
 # ============================================================
 # 2. CONFIGURATION
 # ============================================================
 
-# Dataset labels mapped to numerical grammaticality scores.
-#   correct sentence   ==> label=correct   ==> score=1.0.
-#   incorrect sentence ==> label=incorrect ==> score=0.0.
+# Map dataset labels to numerical grammaticality scores.
 #
-# This is a binary scoring approach because the dataset does
-# not provide continuous grammaticality scores.
+# Correct sentence   -> 1.0
+# Incorrect sentence -> 0.0
+#
+# This is a binary scoring approach because the dataset
+# does not provide continuous grammaticality scores.
 
 LABEL_TO_SCORE = {
     "incorrect": 0.0,
     "correct": 1.0
 }
 
-# These are the fields required to load the ScaLa dataset.
+# Required fields in the ScaLA dataset.
+#
 # corruption_type is optional because correct sentences
 # can have a null corruption type.
 
-REQUIRED_FIELDS = ("text", "label")
+REQUIRED_FIELDS = (
+    "text",
+    "label"
+)
 
 
 # ============================================================
@@ -53,7 +60,7 @@ REQUIRED_FIELDS = ("text", "label")
 
 def scala_loader(path, min_examples=10):
     """
-    Load and validate a ScaLa Parquet file.
+    Load and validate a ScaLA Parquet file.
 
     Expected fields:
         text
@@ -62,6 +69,7 @@ def scala_loader(path, min_examples=10):
 
     Returns:
         List of dictionaries containing:
+
             text
             label
             score
@@ -70,7 +78,12 @@ def scala_loader(path, min_examples=10):
 
     path = Path(path)
 
+    # --------------------------------------------------------
+    # Validate file path
+    # --------------------------------------------------------
+
     if not path.is_file():
+
         raise FileNotFoundError(
             f"Dataset file not found: {path}"
         )
@@ -78,19 +91,22 @@ def scala_loader(path, min_examples=10):
     print(f"\nLoading dataset: {path.name}")
 
     # --------------------------------------------------------
-    # Read the Parquet file into a pandas DataFrame
+    # Read Parquet file
     # --------------------------------------------------------
 
     try:
+
         dataframe = pd.read_parquet(path)
 
     except ImportError as error:
+
         raise ImportError(
             "A Parquet engine is required.\n"
             "Install using: pip install pyarrow"
         ) from error
 
     except Exception as error:
+
         raise RuntimeError(
             f"Could not read dataset file: {path}"
         ) from error
@@ -106,8 +122,9 @@ def scala_loader(path, min_examples=10):
     ]
 
     if missing_fields:
+
         raise ValueError(
-            f"Missing required ScaLa fields: {missing_fields}"
+            f"Missing required ScaLA fields: {missing_fields}"
         )
 
     rows = []
@@ -115,10 +132,14 @@ def scala_loader(path, min_examples=10):
     # Track corruption types for dataset analysis.
     corruption_counts = {}
 
-    # Validate each row (example).
-    for index, row in dataframe.iterrows():
+    # --------------------------------------------------------
+    # Validate individual examples
+    # --------------------------------------------------------
 
-        row_number = index + 1
+    for row_number, (_, row) in enumerate(
+        dataframe.iterrows(),
+        start=1
+    ):
 
         # ----------------------------------------------------
         # Validate sentence
@@ -126,12 +147,16 @@ def scala_loader(path, min_examples=10):
 
         sentence = row["text"]
 
-        if not isinstance(sentence, str) or not sentence.strip():
+        if (
+            not isinstance(sentence, str)
+            or not sentence.strip()
+        ):
+
             raise ValueError(
                 f"Invalid or empty sentence at row {row_number}."
             )
 
-        # Remove leading and trailing whitespaces.
+        # Remove leading and trailing whitespace.
         sentence = sentence.strip()
 
         # ----------------------------------------------------
@@ -141,20 +166,22 @@ def scala_loader(path, min_examples=10):
         label = row["label"]
 
         if not isinstance(label, str):
+
             raise ValueError(
                 f"Invalid label at row {row_number}: {label}"
             )
 
-        # Remove leading and trailing whitespaces.
-        # Convert to lowercase for consistency.
+        # Normalize the label.
         label = label.strip().lower()
 
-        # Check that the label is one of the expected values.
+        # Check that the label is supported.
         if label not in LABEL_TO_SCORE:
+
             raise ValueError(
                 f"Unknown label '{label}' at row {row_number}."
             )
 
+        # Convert the categorical label into a numerical score.
         score = LABEL_TO_SCORE[label]
 
         # ----------------------------------------------------
@@ -162,19 +189,24 @@ def scala_loader(path, min_examples=10):
         # ----------------------------------------------------
 
         # Correct sentences can have a null corruption type.
-        # Missing values are therefore expected and valid.
-
-        corruption_type = row.get("corruption_type", None)
+        corruption_type = row.get(
+            "corruption_type",
+            None
+        )
 
         # Handle missing or empty corruption_type values.
         if pd.isna(corruption_type):
+
             corruption_type = None
 
-        # Set to None if empty after stripping.
         elif isinstance(corruption_type, str):
-            corruption_type = corruption_type.strip() or None
+
+            corruption_type = (
+                corruption_type.strip() or None
+            )
 
         else:
+
             raise ValueError(
                 f"Invalid corruption_type at row {row_number}."
             )
@@ -186,7 +218,6 @@ def scala_loader(path, min_examples=10):
             else "None"
         )
 
-        # Count corruption types for analysis.
         corruption_counts[corruption_array] = (
             corruption_counts.get(corruption_array, 0) + 1
         )
@@ -195,11 +226,18 @@ def scala_loader(path, min_examples=10):
         # Store normalized representation
         # ----------------------------------------------------
 
+        # Only the text and score will be used by the model.
+        # The corruption metadata is retained for analysis.
         rows.append({
+
             "text": sentence,
+
             "label": label,
+
             "score": score,
+
             "corruption_type": corruption_type
+
         })
 
     # --------------------------------------------------------
@@ -207,12 +245,13 @@ def scala_loader(path, min_examples=10):
     # --------------------------------------------------------
 
     if not rows:
+
         raise ValueError(
             f"No valid examples found in {path}."
         )
 
-    # Ensure that the dataset contains enough examples.
     if len(rows) < min_examples:
+
         raise ValueError(
             f"Only {len(rows)} valid examples were found. "
             f"At least {min_examples} examples are required."
@@ -238,7 +277,9 @@ def scala_loader(path, min_examples=10):
 
     print("\nCorruption distribution:")
 
-    for corruption, count in sorted(corruption_counts.items()):
+    for corruption, count in sorted(
+        corruption_counts.items()
+    ):
 
         percentage = count / len(rows) * 100
 
