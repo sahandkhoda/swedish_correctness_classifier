@@ -8,9 +8,9 @@ import numpy as np          # numerical operations and array handling
 from scipy.stats import spearmanr   # spearman rank correlation evaluation
 
 from sklearn.metrics import (   # metrics for model evaluation
+    roc_auc_score,              # roc area under the curve
     mean_absolute_error,        # mean absolute error
     mean_squared_error,         # mean squared error
-    roc_auc_score,              # roc area under the curve
     accuracy_score,             # classification accuracy
     fbeta_score                 # F-beta score
 )
@@ -21,10 +21,10 @@ from sklearn.metrics import (   # metrics for model evaluation
 # ============================================================
 
 def calculate_metrics(
-    y_true,
     predictions,
+    y,
     score_threshold=0.5,
-    beta=0.5
+    beta=1.0
 ):
     """
     Calculate all evaluation metrics.
@@ -57,7 +57,7 @@ def calculate_metrics(
             Agreement between reference and predicted labels.
 
     Parameters:
-        y_true:
+        y:
             Reference grammaticality scores.
 
         predictions:
@@ -70,8 +70,8 @@ def calculate_metrics(
             Beta parameter for the F-beta score.
     """
 
-    y_true = np.asarray(
-        y_true,
+    y = np.asarray(
+        y,
         dtype=float
     )
 
@@ -84,15 +84,15 @@ def calculate_metrics(
     # Validate inputs
     # --------------------------------------------------------
 
-    if len(y_true) != len(predictions):
+    if len(y) != len(predictions):
         raise ValueError(
             "Reference and prediction lengths do not match."
         )
 
-    if len(y_true) == 0:
+    if len(y) == 0:
         raise ValueError("Cannot evaluate an empty dataset.")
 
-    if not np.all(np.isfinite(y_true)):
+    if not np.all(np.isfinite(y)):
         raise ValueError("Reference scores contain invalid values.")
 
     if not np.all(np.isfinite(predictions)):
@@ -110,7 +110,7 @@ def calculate_metrics(
     # --------------------------------------------------------
 
     reference_labels = (
-        y_true >= score_threshold
+        y >= score_threshold
     ).astype(int)
 
     predicted_labels = (
@@ -122,7 +122,7 @@ def calculate_metrics(
     # --------------------------------------------------------
 
     spearman = spearmanr(
-        y_true,
+        y,
         predictions
     ).statistic
 
@@ -142,13 +142,13 @@ def calculate_metrics(
     # --------------------------------------------------------
 
     mae = mean_absolute_error(
-        y_true,
+        y,
         predictions
     )
 
     rmse = np.sqrt(
         mean_squared_error(
-            y_true,
+            y,
             predictions
         )
     )

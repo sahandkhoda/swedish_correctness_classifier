@@ -52,20 +52,15 @@ from sklearn.svm import SVR                             # support vector regress
 
 from transformers import set_seed   # random seed for reproducibility
 
-from utils.data_loader.data_loader import load_data_scala
-from utils.metrics import calculate_metrics
+from utils.data_loader.scala_loader import scala_loader
+from utils.extract_embeddings import extract_embeddings
+from utils.calculate_metrics import calculate_metrics
 from utils.directories import (
-    ROOT_DIR,               # root directory
-    DATA_DIR                # data directory
+    ROOT_DIR,
+    DATA_DIR
 )
 
-from predict.predict_scala import (
-    load_encoder,           # load the ModernBERT tokenizer and encoder
-    embed,                  # extract embeddings for a list of sentences
-
-    BATCH_SIZE,             # embedding extraction configuration
-    SCORE_THRESHOLD,        # binary classification threshold for ROC-AUC evaluation
-)
+from predict.predict_scala import load_encoder
 
 
 # ============================================================
@@ -90,14 +85,12 @@ OUTPUT_FILE = ROOT_DIR / "svr" / "svr.joblib_scala"
 VALIDATION_SIZE = 0.2       # 20% of the data is used for validation
 
 # SVR regularization parameter.
-# A higher value means less regularization, 
-# allowing the model to fit the training data more closely.
-SVR_C = 1.0
-
+#   higher ==> less regularization ==> model may overfit (less general)
+#   higher ==> more regularization ==> model may underfit (more general)
+SVR_C = 1.0     # modarate regularization
 
 # F-beta configuration.
-# beta=1.0 gives equal importance to precision and recall.
-BETA = 0.5
+BETA = 1.0      # equal importance to precision and recall
 
 # Reproducibility.
 SEED = 42
@@ -105,7 +98,7 @@ set_seed(SEED)
 
 
 # ============================================================
-# 4. SPLIT TRAINING AND VALIDATION DATA
+# 3. SPLIT TRAINING AND VALIDATION DATA
 # ============================================================
 
 def split_data(train_rows, valid_rows=None):
@@ -142,10 +135,7 @@ def split_data(train_rows, valid_rows=None):
         "Creating an internal validation split."
     )
 
-    labels = [
-        row["label"]
-        for row in train_rows
-    ]
+    labels = [row["label"] for row in train_rows]
 
     # Stratification preserves the class distribution.
     # It requires enough examples from each class.
@@ -171,70 +161,18 @@ def split_data(train_rows, valid_rows=None):
 
 
 # ============================================================
-# 5. EXTRACT TEXT EMBEDDINGS
-# ============================================================
-
-def extract_embeddings(rows, tokenizer, encoder):
-    """
-    Convert sentences into numerical embeddings.
-
-    Only the sentence text is passed to ModernBERT.
-
-    Neither the label nor corruption_type is included.
-    This ensures that the model learns from the language
-    itself rather than relying on dataset metadata.
-    """
-
-    texts = [row["text"] for row in rows]
-
-    return embed(
-        texts,
-        tokenizer,
-        encoder,
-        BATCH_SIZE
-    )
-
-
-# ============================================================
-# 7. EVALUATE TRAINED MODEL
-# ============================================================
-
-def evaluate_model(regressor, X, y):
-    """
-    Evaluate a trained regression model.
-
-    1. Generate predictions.
-    2. Calculate all evaluation metrics.
-    3. Return the metrics dictionary.
-    """
-
-    # Predict grammaticality scores.
-    predictions = regressor.predict(X)
-
-    # Calculate all evaluation metrics.
-    metrics = calculate_metrics(
-        y,
-        predictions,
-        score_threshold=SCORE_THRESHOLD,
-        beta=BETA
-    )
-
-    return metrics
-
-
-# ============================================================
-# 8. TRAIN THE SVR MODEL
+# 4. TRAIN THE SVR MODEL
 # ============================================================
 
 def train():
 
     # --------------------------------------------------------
-    # Load training datasets.
+    # Load training datasets
     # --------------------------------------------------------
 
     if TRAIN_FILE.exists():
 
-        train_rows = load_data_scala(TRAIN_FILE)
+        train_rows = scala_loader(TRAIN_FILE)
 
     elif FULL_TRAIN_FILE.exists():
 
@@ -243,7 +181,7 @@ def train():
             "Using full_train instead."
         )
 
-        train_rows = load_data_scala(FULL_TRAIN_FILE)
+        train_rows = scala_loader(FULL_TRAIN_FILE)
 
     else:
 
@@ -252,12 +190,13 @@ def train():
             "Check the directory and dataset paths."
         )
 
+
     # --------------------------------------------------------
     # Load official validation data if available
     # --------------------------------------------------------
 
     if VALIDATION_FILE.exists():
-        valid_rows = load_data_scala(VALIDATION_FILE)
+        valid_rows = scala_loader(VALIDATION_FILE)
 
     else:
         valid_rows = None
@@ -268,26 +207,18 @@ def train():
         valid_rows
     )
 
+
     # --------------------------------------------------------
     # Load pretrained ModernBERT
     # --------------------------------------------------------
-
-    # ModernBERT is used as a frozen feature extractor.
-    #
-    # The tokenizer converts Swedish sentences into tokens.
-    # The encoder generates contextual representations.
-    #
-    # The encoder weights are not updated during training.
-    #
-    # Keeping the encoder frozen makes training considerably
-    # faster and preserves the existing prediction pipeline.
 
     print("\nLoading pretrained ModernBERT...")
 
     tok, model = load_encoder()
 
+
     # --------------------------------------------------------
-    # Extract training embeddings
+    # Extract embeddings
     # --------------------------------------------------------
 
     print("\nExtracting training embeddings...")
@@ -298,10 +229,6 @@ def train():
         model
     )
 
-    # --------------------------------------------------------
-    # Extract validation embeddings
-    # --------------------------------------------------------
-
     print("\nExtracting validation embeddings...")
 
     X_valid = extract_embeddings(
@@ -309,6 +236,7 @@ def train():
         tok,
         model
     )
+
 
     # --------------------------------------------------------
     # Prepare numerical targets
@@ -326,6 +254,7 @@ def train():
 
     print(f"\nTraining embedding shape: {X_train.shape}")
     print(f"Validation embedding shape: {X_valid.shape}")
+
 
     # --------------------------------------------------------
     # Build the regression pipeline
@@ -349,6 +278,7 @@ def train():
         )
     )
 
+
     # --------------------------------------------------------
     # Train the model
     # --------------------------------------------------------
@@ -360,15 +290,19 @@ def train():
         y_train
     )
 
+
     # --------------------------------------------------------
     # Evaluate the model
     # --------------------------------------------------------
 
     print("\nEvaluating model...")
+    
+    # Predict grammaticality scores.
+    predictions = regressor.predict(X_valid)
 
-    metrics = evaluate_model(
-        regressor,
-        X_valid,
+    # Calculate validation metrics.
+    metrics = calculate_metrics(
+        predictions,
         y_valid
     )
     print("\n" + "=" * 55)
@@ -384,6 +318,7 @@ def train():
             print(f"{name.upper():<22}: Not available")
 
     print("=" * 55)
+
 
     # --------------------------------------------------------
     # Save the trained model

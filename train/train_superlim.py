@@ -41,8 +41,8 @@ from sklearn.svm import SVR                             # support vector regress
 
 from transformers import set_seed   # random seed for reproducibility
 
-from utils.data_loader.data_loader import load_data_superlim
-from utils.metrics import calculate_metrics
+from utils.data_loader.superlim_loader import superlim_loader
+from utils.calculate_metrics import calculate_metrics
 from utils.directories import (
     ROOT_DIR,               # root directory
     DATA_DIR                # data directory
@@ -428,8 +428,8 @@ def train():
 
     if TRAIN_FILE.exists() and DEV_FILE.exists():
         
-        train_rows = load_data_superlim(TRAIN_FILE)
-        dev_rows = load_data_superlim(DEV_FILE)
+        train_rows = superlim_loader(TRAIN_FILE)
+        dev_rows = superlim_loader(DEV_FILE)
         
         validate_splits(
             train_rows,
