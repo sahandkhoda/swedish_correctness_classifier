@@ -9,7 +9,7 @@ Evaluation pipeline:
     2. Validate the text and grammaticality labels.
     3. Convert labels into numerical reference scores.
     4. Generate predictions using predict_texts().
-    5. Compare predictions with reference labels.
+    5. Calculate evaluation metrics using calculate_metrics().
     6. Calculate all evaluation metrics.
     7. Display evaluation results and prediction performance.
 
@@ -20,6 +20,39 @@ All evaluation metrics are imported from
 utils.calculate_metrics.py.
 
 This avoids duplicating functionality.
+
+
+============================================================
+                 SCALA EVALUATION
+============================================================
+
+Test examples: 2048
+Model: svr.joblib_scala
+Classification threshold: 0.5
+F-beta: 1.0
+
+Evaluation metrics:
+---------------------------------------------
+SPEARMAN                 : 0.5541
+ROC_AUC                  : 0.8197
+MAE                      : 0.3273
+RMSE                     : 0.4172
+ACCURACY                 : 0.7334
+FBETA                    : 0.7331
+KRIPPENDORFF_ALPHA       : 0.4669
+
+Classification distribution:
+---------------------------------------------
+Predicted correct:   1022
+Predicted incorrect: 1026
+
+Prediction performance:
+---------------------------------------------
+Total time:       242.46 seconds
+Samples/minute:   506.80
+
+============================================================
+
 """
 
 
@@ -28,47 +61,48 @@ This avoids duplicating functionality.
 # ============================================================
 
 import argparse
+import json
+
 import time
 
 from pathlib import Path
 
 import numpy as np
 
-# Shared configuration.
-from utils.config import (
+from config.common_config import BATCH_SIZE
+
+from config.scala_config import (
     TEST_FILE,
-    OUTPUT_MODEL,
-    BATCH_SIZE,
-    SCORE_THRESHOLD,
-    BETA
+    MODEL,
+    OUTPUT_SCORES,
+    BETA,
+    SCORE_THRESHOLD
 )
 
 # Dataset-specific loader.
-from utils.data_loader.scala_loader import scala_loader
+from utils.data_loader.scala_loader import (
+    scala_loader
+)
 
 # Shared evaluation metrics.
-from utils.calculate_metrics import calculate_metrics
+from utils.calculate_metrics import (
+    calculate_metrics
+)
 
 # Shared prediction functionality.
-from predict.predict_scala import predict_texts
+from predict.predict_scala import (
+    predict_texts
+)
 
 
 # ============================================================
-# 2. DEFAULT CONFIGURATION
-# ============================================================
-
-DEFAULT_INPUT = TEST_FILE
-
-DEFAULT_MODEL = OUTPUT_MODEL
-
-
-# ============================================================
-# 3. MAIN EVALUATION FUNCTION
+# 2. MAIN EVALUATION FUNCTION
 # ============================================================
 
 def evaluate(
-    input_path=DEFAULT_INPUT,
-    model_path=DEFAULT_MODEL,
+    input_path=TEST_FILE,
+    model_path=MODEL,
+    output_path=OUTPUT_SCORES,
     batch_size=BATCH_SIZE
 ):
     """
@@ -83,9 +117,15 @@ def evaluate(
 
         model_path:
             Path to the trained SVR pipeline.
+        
+        output_path:
+            Destination for the prediction JSONL file.
 
         batch_size:
             Number of sentences processed per batch.
+    
+    Returns:
+            Dictionary containing all evaluation metrics.
     """
 
     # --------------------------------------------------------
@@ -93,54 +133,39 @@ def evaluate(
     # --------------------------------------------------------
 
     if batch_size < 1:
-
         raise ValueError(
             "Batch size must be at least 1."
         )
 
+
     # --------------------------------------------------------
-    # Load and validate test dataset
+    # Load test dataset
     # --------------------------------------------------------
 
-    print(
-        "\nLoading ScaLA test dataset..."
-    )
+    print("\nLoading official ScaLA test dataset...")
 
     # Use the existing ScaLA loader.
-    rows = scala_loader(
-        input_path
-    )
+    rows = scala_loader(input_path)
 
-    print(
-        f"\nTest examples: {len(rows)}"
-    )
+    number_of_examples = len(rows)
+
+    print(f"\nTest examples: {number_of_examples}")
+
 
     # --------------------------------------------------------
-    # Extract sentences and reference scores
+    # Extract sentences and grammaticality scores
     # --------------------------------------------------------
 
-    # Extract the sentences in their original dataset order.
-    texts = [
-        row["text"]
-        for row in rows
-    ]
+    texts = [row["text"] for row in rows]
 
-    # Extract the numerical reference grammaticality scores.
-    y_true = np.array(
-        [
-            row["score"]
-            for row in rows
-        ],
-        dtype=float
-    )
+    y_true = np.array([row["score"] for row in rows], dtype=float)
+
 
     # --------------------------------------------------------
     # Generate predictions
     # --------------------------------------------------------
 
-    print(
-        "\nRunning ScaLA predictions..."
-    )
+    print("\nRunning ScaLA predictions...")
 
     # Start timing the complete prediction pipeline.
     #
@@ -164,13 +189,30 @@ def evaluate(
         time.perf_counter() - start_time
     )
 
+
+    # --------------------------------------------------------
+    # Validate predictions
+    # --------------------------------------------------------
+
+    # Ensure that one prediction exists for every test example.
+    if len(predictions) != number_of_examples:
+        raise ValueError(
+            "Number of predictions does not match "
+            "the number of test examples."
+        )
+
+    if not np.all(np.isfinite(predictions)):
+        raise ValueError(
+            "Predictions contain invalid values."
+        )
+
+
     # --------------------------------------------------------
     # Calculate evaluation metrics
     # --------------------------------------------------------
 
     # Use the shared metrics implementation.
-    #
-    # This is the same function used during training.
+    # This is the same implementation used during training.
     metrics = calculate_metrics(
         predictions,
         y_true,
@@ -178,23 +220,57 @@ def evaluate(
         beta=BETA
     )
 
+    # Convert predictions into binary classifications.
+    predicted_labels = np.where(
+        predictions >= SCORE_THRESHOLD,
+        "correct",
+        "incorrect"
+    )
+
+
     # --------------------------------------------------------
-    # Classification distribution
+    # Save predictions
     # --------------------------------------------------------
 
-    # Convert continuous scores into binary classifications.
+    output_path = Path(output_path)
+
+    # Create the output directory if necessary.
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    # ScaLa does not provide a stable ID in the source
+    # dataset, so generate an ID from the original row order.
     #
-    # 1 = Correct
-    # 0 = Incorrect
-    predicted_labels = (
-        predictions >= SCORE_THRESHOLD
-    ).astype(int)
+    # The same ordering is maintained in the output.
+    with open(
+        output_path,
+        "w",
+        encoding="utf-8"
+    ) as file:
+
+        for index, (score, label) in enumerate(
+            zip(predictions, predicted_labels)
+        ):
+
+            result = {
+                "id": str(index),
+                "score": float(score),
+                "predicted_label": str(label)
+            }
+
+            file.write(
+                json.dumps(
+                    result,
+                    ensure_ascii=False
+                ) + "\n"
+            )
+
 
     # --------------------------------------------------------
     # Prediction performance
     # --------------------------------------------------------
-
-    number_of_examples = len(rows)
 
     # Calculate processed samples per minute.
     samples_per_minute = (
@@ -203,116 +279,62 @@ def evaluate(
         else float("inf")
     )
 
+
     # --------------------------------------------------------
-    # Display results
+    # Display evaluation results
     # --------------------------------------------------------
 
-    print(
-        "\n" + "=" * 60
-    )
+    print("\n" + "=" * 60)
+    print("                 SCALA EVALUATION")
+    print("=" * 60)
+    print(f"\nTest examples: {number_of_examples}")
+    print(f"Model: {Path(model_path).name}")
+    print(f"Classification threshold: {SCORE_THRESHOLD}")
+    print(f"F-beta: {BETA}")
 
-    print(
-        "                 SCALA EVALUATION"
-    )
-
-    print(
-        "=" * 60
-    )
-
-    print(
-        f"\nTest examples: {number_of_examples}"
-    )
-
-    print(
-        f"Model: {Path(model_path).name}"
-    )
-
-    print(
-        f"Classification threshold: {SCORE_THRESHOLD}"
-    )
-
-    print(
-        f"F-beta beta: {BETA}"
-    )
 
     # --------------------------------------------------------
     # Display evaluation metrics
     # --------------------------------------------------------
 
-    print(
-        "\nEvaluation metrics:"
-    )
-
-    print(
-        "-" * 45
-    )
+    print("\nEvaluation metrics:")
+    print("-" * 45)
 
     for name, value in metrics.items():
 
         if np.isfinite(value):
-
-            print(
-                f"{name.upper():<25}: {value:.4f}"
-            )
+            print(f"{name.upper():<25}: {value:.4f}")
 
         else:
+            print(f"{name.upper():<25}: Not available")
 
-            print(
-                f"{name.upper():<25}: Not available"
-            )
 
     # --------------------------------------------------------
     # Display classification distribution
     # --------------------------------------------------------
 
-    print(
-        "\nClassification distribution:"
-    )
+    print("\nClassification distribution:")
+    print("-" * 45)
+    print(f"Predicted correct:   {np.sum(predicted_labels == 1)}")
+    print(f"Predicted incorrect: {np.sum(predicted_labels == 0)}")
 
-    print(
-        "-" * 45
-    )
-
-    print(
-        f"Predicted correct:   "
-        f"{np.sum(predicted_labels == 1)}"
-    )
-
-    print(
-        f"Predicted incorrect: "
-        f"{np.sum(predicted_labels == 0)}"
-    )
 
     # --------------------------------------------------------
     # Display prediction performance
     # --------------------------------------------------------
 
-    print(
-        "\nPrediction performance:"
-    )
-
-    print(
-        "-" * 45
-    )
-
-    print(
-        f"Total time:       {elapsed:.2f} seconds"
-    )
-
-    print(
-        f"Samples/minute:   {samples_per_minute:.2f}"
-    )
-
-    print(
-        "\n" + "=" * 60
-    )
+    print("\nPrediction performance:")
+    print("-" * 45)
+    print(f"Total time:       {elapsed:.2f} seconds")
+    print(f"Samples/minute:   {samples_per_minute:.2f}")
+    print("\n" + "=" * 60)
 
     # Return results to allow further analysis.
     return metrics
 
 
 # ============================================================
-# 4. COMMAND-LINE INTERFACE
+# 3. COMMAND-LINE INTERFACE
 # ============================================================
 
 if __name__ == "__main__":
@@ -325,15 +347,22 @@ if __name__ == "__main__":
     # Allow a custom test dataset path.
     parser.add_argument(
         "--input",
-        default=str(DEFAULT_INPUT),
+        default=str(TEST_FILE),
         help="Path to the ScaLA test Parquet file."
     )
 
     # Allow a custom trained model path.
     parser.add_argument(
         "--model",
-        default=str(DEFAULT_MODEL),
+        default=str(MODEL),
         help="Path to the trained ScaLA SVR pipeline."
+    )
+
+    # Allow the prediction output path to be customized.
+    parser.add_argument(
+        "--output",
+        default=str(OUTPUT_SCORES),
+        help="Destination for prediction results."
     )
 
     # Allow the embedding batch size to be adjusted.
@@ -349,7 +378,6 @@ if __name__ == "__main__":
 
     # Validate batch size.
     if args.batch_size < 1:
-
         parser.error(
             "--batch-size must be at least 1."
         )
@@ -358,5 +386,6 @@ if __name__ == "__main__":
     evaluate(
         input_path=args.input,
         model_path=args.model,
+        output_path=args.output,
         batch_size=args.batch_size
     )

@@ -103,3 +103,58 @@ OUTPUT_MODEL = (
 OUTPUT_SCORES = (
     ROOT_DIR / "scores" / "scores_scala.jsonl"
 )
+
+
+# ============================================================
+# 7. SUPERLIM CONFIGURATION
+# ============================================================
+
+# Official Dalaj-GED-SuperLim dataset directory.
+SUPERLIM_DATA_DIR = (
+    DATA_DIR / "dalaj-ged-superlim"
+)
+
+# Official training split.
+SUPERLIM_TRAIN_FILE = (
+    SUPERLIM_DATA_DIR / "dalaj-ged-superlim_train.jsonl"
+)
+
+# Official development split.
+SUPERLIM_DEV_FILE = (
+    SUPERLIM_DATA_DIR / "dalaj-ged-superlim_dev.jsonl"
+)
+
+# Official test split.
+SUPERLIM_TEST_FILE = (
+    SUPERLIM_DATA_DIR / "dalaj-ged-superlim_test.jsonl"
+)
+
+
+# ============================================================
+# 8. SUPERLIM MODEL CONFIGURATION
+# ============================================================
+
+# Keep SuperLim's original model filename.
+SUPERLIM_MODEL = (
+    ROOT_DIR / "svr" / "svr.joblib_superlim"
+)
+
+
+# ============================================================
+# 9. SUPERLIM EVALUATION CONFIGURATION
+# ============================================================
+
+# SuperLim uses beta=0.5.
+#
+# This gives precision more weight than recall.
+#
+# This is intentionally different from ScaLA's beta=1.0.
+SUPERLIM_BETA = 0.5
+
+# Use the same binary classification threshold.
+SUPERLIM_SCORE_THRESHOLD = 0.5
+
+# SuperLim prediction output.
+SUPERLIM_OUTPUT_SCORES = (
+    ROOT_DIR / "scores" / "scores_superlim.jsonl"
+)

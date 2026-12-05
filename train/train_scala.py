@@ -19,6 +19,26 @@ Only StandardScaler and SVR are fitted.
 
 Corruption type is retained for dataset analysis,
 but is NOT provided to the model as an input feature.
+
+
+=======================================================
+             VALIDATION RESULTS
+=======================================================
+SPEARMAN              : 0.5662
+ROC_AUC               : 0.8267
+MAE                   : 0.3268
+RMSE                  : 0.4118
+ACCURACY              : 0.7344
+FBETA                 : 0.7280
+KRIPPENDORFF_ALPHA    : 0.4695
+=======================================================
+
+Training completed.
+----------------------------------------
+Training examples: 1024
+Validation examples: 256
+
+=======================================================
 """
 
 
@@ -37,17 +57,19 @@ from sklearn.svm import SVR
 
 from transformers import set_seed
 
+from config.common_config import (
+    BATCH_SIZE,
+    SVR_C,
+    SEED
+)
 
-# Shared configuration.
-from utils.config import (
+from config.scala_config import (
     TRAIN_FILE,
     VALIDATION_FILE,
     FULL_TRAIN_FILE,
-    OUTPUT_MODEL,
+    MODEL,
     VALIDATION_SIZE,
-    SVR_C,
     BETA,
-    SEED,
     SCORE_THRESHOLD
 )
 
@@ -174,9 +196,7 @@ def train():
 
     if TRAIN_FILE.exists():
 
-        train_rows = scala_loader(
-            TRAIN_FILE
-        )
+        train_rows = scala_loader(TRAIN_FILE)
 
     elif FULL_TRAIN_FILE.exists():
 
@@ -185,9 +205,7 @@ def train():
             "Using full_train instead."
         )
 
-        train_rows = scala_loader(
-            FULL_TRAIN_FILE
-        )
+        train_rows = scala_loader(FULL_TRAIN_FILE)
 
     else:
 
@@ -201,13 +219,9 @@ def train():
     # --------------------------------------------------------
 
     if VALIDATION_FILE.exists():
-
-        valid_rows = scala_loader(
-            VALIDATION_FILE
-        )
+        valid_rows = scala_loader(VALIDATION_FILE)
 
     else:
-
         valid_rows = None
 
     # Prepare the training and validation datasets.
@@ -220,9 +234,7 @@ def train():
     # Load pretrained ModernBERT
     # --------------------------------------------------------
 
-    print(
-        "\nLoading pretrained ModernBERT..."
-    )
+    print("\nLoading pretrained ModernBERT...")
 
     tokenizer, encoder = load_encoder()
 
@@ -230,16 +242,11 @@ def train():
     # Extract training embeddings
     # --------------------------------------------------------
 
-    print(
-        "\nExtracting training embeddings..."
-    )
+    print("\nExtracting training embeddings...")
 
     # Only sentence text is passed to ModernBERT.
     # Labels and corruption metadata are excluded.
-    train_texts = [
-        row["text"]
-        for row in train_rows
-    ]
+    train_texts = [row["text"] for row in train_rows]
 
     X_train = embed(
         train_texts,
@@ -251,14 +258,9 @@ def train():
     # Extract validation embeddings
     # --------------------------------------------------------
 
-    print(
-        "\nExtracting validation embeddings..."
-    )
+    print("\nExtracting validation embeddings...")
 
-    valid_texts = [
-        row["text"]
-        for row in valid_rows
-    ]
+    valid_texts = [row["text"] for row in valid_rows]
 
     X_valid = embed(
         valid_texts,
@@ -271,29 +273,11 @@ def train():
     # --------------------------------------------------------
 
     # Convert the grammaticality labels into numerical scores.
-    y_train = np.array(
-        [
-            row["score"]
-            for row in train_rows
-        ],
-        dtype=np.float32
-    )
+    y_train = np.array([row["score"] for row in train_rows], dtype=np.float32)
+    y_valid = np.array([row["score"] for row in valid_rows], dtype=np.float32)
 
-    y_valid = np.array(
-        [
-            row["score"]
-            for row in valid_rows
-        ],
-        dtype=np.float32
-    )
-
-    print(
-        f"\nTraining embedding shape: {X_train.shape}"
-    )
-
-    print(
-        f"Validation embedding shape: {X_valid.shape}"
-    )
+    print(f"\nTraining embedding shape: {X_train.shape}")
+    print(f"Validation embedding shape: {X_valid.shape}")
 
     # --------------------------------------------------------
     # Build regression pipeline
@@ -310,23 +294,18 @@ def train():
     # uses exactly the same preprocessing as training.
 
     regressor = make_pipeline(
-
         StandardScaler(),
-
         SVR(
             C=SVR_C,
             kernel="rbf"
         )
-
     )
 
     # --------------------------------------------------------
     # Train the model
     # --------------------------------------------------------
 
-    print(
-        "\nTraining SVR model..."
-    )
+    print("\nTraining SVR model...")
 
     regressor.fit(
         X_train,
@@ -337,9 +316,7 @@ def train():
     # Evaluate the model on validation data
     # --------------------------------------------------------
 
-    print(
-        "\nEvaluating model..."
-    )
+    print("\nEvaluating model...")
 
     # Generate continuous grammaticality predictions.
     predictions = regressor.predict(
@@ -366,16 +343,10 @@ def train():
     for name, value in metrics.items():
 
         if np.isfinite(value):
-
-            print(
-                f"{name.upper():<22}: {value:.4f}"
-            )
+            print(f"{name.upper():<25}: {value:.4f}")
 
         else:
-
-            print(
-                f"{name.upper():<22}: Not available"
-            )
+            print(f"{name.upper():<25}: Not available")
 
     print("=" * 55)
 
@@ -384,7 +355,7 @@ def train():
     # --------------------------------------------------------
 
     # Ensure that the output directory exists.
-    OUTPUT_MODEL.parent.mkdir(
+    MODEL.parent.mkdir(
         parents=True,
         exist_ok=True
     )
@@ -392,38 +363,20 @@ def train():
     # Save the complete StandardScaler + SVR pipeline.
     joblib.dump(
         regressor,
-        OUTPUT_MODEL
+        MODEL
     )
 
     # --------------------------------------------------------
     # Training summary
     # --------------------------------------------------------
 
-    print(
-        "\nTraining completed."
-    )
-
+    print("\nTraining completed.")
     print("-" * 40)
-
-    print(
-        f"Training examples: {len(train_rows)}"
-    )
-
-    print(
-        f"Validation examples: {len(valid_rows)}"
-    )
-
-    print(
-        f"Model saved to: {OUTPUT_MODEL}"
-    )
-
-    print(
-        "\nFinal model:"
-    )
-
-    print(
-        "ModernBERT embeddings -> StandardScaler -> SVR"
-    )
+    print(f"Training examples: {len(train_rows)}")
+    print(f"Validation examples: {len(valid_rows)}")
+    print(f"Model saved to: {MODEL}")
+    print("\nFinal model:")
+    print("ModernBERT embeddings -> StandardScaler -> SVR")
 
 
 # ============================================================

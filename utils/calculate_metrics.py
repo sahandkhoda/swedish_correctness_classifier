@@ -224,21 +224,13 @@ def calculate_metrics(
 
     # Keep the requested output order.
     return {
-
         "spearman": spearman,
-
         "roc_auc": roc_auc,
-
         "mae": mae,
-
         "rmse": rmse,
-
         "accuracy": accuracy,
-
         "fbeta": fbeta,
-
         "krippendorff_alpha": alpha
-
     }
 
 

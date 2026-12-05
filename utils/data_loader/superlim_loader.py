@@ -1,105 +1,150 @@
+
 """
 DATA LOADING AND VALIDATION: SUPERLIM
 
-This module handles loading and validating the
-Dalaj-GED-SuperLim Swedish grammaticality dataset.
+Loads and validates the Dalaj-GED-SuperLim dataset.
 
-The dataset is provided in JSONL format.
+The original dataset is provided in JSONL format.
 
-The loader:
-    1. Reads the JSONL file.
-    2. Validates required fields.
-    3. Validates sentences and grammaticality labels.
-    4. Converts labels into numerical scores.
-    5. Validates optional metadata.
-    6. Calculates dataset statistics.
+Expected original fields:
+    sentence:
+        Swedish sentence.
+
+    label:
+        correct / incorrect.
+
+    meta:
+        Optional annotation metadata.
+
+The loader converts the original dataset representation
+into a standardized internal representation.
+
+Returned fields:
+    text:
+        Sentence text.
+
+    label:
+        Normalized grammaticality label.
+
+    score:
+        Numerical grammaticality score.
+
+    meta:
+        Original metadata, retained for analysis.
+
+Metadata is never used as a model input.
 """
+
 
 # ============================================================
 # 1. IMPORT LIBRARIES
 # ============================================================
 
-from pathlib import Path    # file and directory path handling
-import json                 # JSONL file reading
+import json
+
+from pathlib import Path
 
 
 # ============================================================
 # 2. CONFIGURATION
 # ============================================================
 
-# Dataset labels mapped to numerical grammaticality scores.
-#   correct sentence   ==> label=correct   ==> score=1.0.
-#   incorrect sentence ==> label=incorrect ==> score=0.0.
-#
-# This is a binary scoring approach because the dataset does
-# not provide continuous grammaticality scores.
-
+# Convert categorical labels into numerical scores.
 LABEL_TO_SCORE = {
     "incorrect": 0.0,
     "correct": 1.0
 }
 
-# These are the fields required to load the SuperLim dataset.
-# meta is intentionally NOT required because
-# it is optional and is not used as a model input.
-
-REQUIRED_FIELDS = ("sentence", "label")
+# Required fields in the original SuperLim dataset.
+# meta is intentionally optional because it can be null.
+REQUIRED_FIELDS = (
+    "sentence",
+    "label"
+)
 
 
 # ============================================================
-# 3. LOAD DATA: SUPERLIM
+# 3. LOAD AND VALIDATE SUPERLIM DATA
 # ============================================================
 
-def superlim_loader(path, min_examples=10):
+def superlim_loader(path, min_examples=2):
     """
     Load and validate a Dalaj-GED-SuperLim JSONL file.
 
-    Expected fields:
-        sentence
-        label
-        meta (optional)
+    Parameters:
+        path:
+            Path to the SuperLim JSONL file.
+
+        min_examples:
+            Minimum number of valid examples required.
 
     Returns:
         List of dictionaries containing:
+
             text
             label
             score
             meta
+
+    The original field 'sentence' is renamed to 'text'
+    to maintain consistency with the ScaLA pipeline.
     """
 
     path = Path(path)
 
+    # --------------------------------------------------------
+    # Validate file path
+    # --------------------------------------------------------
+
     if not path.is_file():
+
         raise FileNotFoundError(
-            f"Dataset file not found: {path}"
+            f"SuperLim dataset not found: {path}"
         )
 
-    print(f"\nLoading dataset: {path.name}")
+    print(
+        f"\nLoading dataset: {path.name}"
+    )
 
     rows = []
 
     # --------------------------------------------------------
-    # Read JSONL file
+    # Read JSONL dataset
     # --------------------------------------------------------
 
-    with open(path, "r", encoding="utf-8") as file:
+    # JSONL contains one independent JSON object per line.
+    with open(
+        path,
+        "r",
+        encoding="utf-8"
+    ) as file:
 
-        # Validate each row (example).
-        for line_number, line in enumerate(file, start=1):
+        for line_number, line in enumerate(
+            file,
+            start=1
+        ):
 
-            # Remove leading and trailing whitespaces.
+            # Ignore empty lines.
             if not line.strip():
                 continue
 
+            # ------------------------------------------------
+            # Parse JSON
+            # ------------------------------------------------
+
             try:
+
                 row = json.loads(line)
 
             except json.JSONDecodeError as error:
+
                 raise ValueError(
-                    f"Invalid JSON at line {line_number}."
+                    f"Invalid JSON at line {line_number} "
+                    f"in {path.name}."
                 ) from error
 
             if not isinstance(row, dict):
+
                 raise ValueError(
                     f"Expected a JSON object at line {line_number}."
                 )
@@ -115,67 +160,65 @@ def superlim_loader(path, min_examples=10):
             ]
 
             if missing_fields:
+
                 raise ValueError(
-                    f"Missing required SuperLim fields: "
-                    f"{missing_fields} at line {line_number}."
+                    f"Missing fields {missing_fields} "
+                    f"at line {line_number}."
                 )
 
             # ------------------------------------------------
             # Validate sentence
             # ------------------------------------------------
 
-            sentence = row.get("sentence")
+            sentence = row["sentence"]
 
-            if not isinstance(sentence, str) or not sentence.strip():
+            if (
+                not isinstance(sentence, str)
+                or not sentence.strip()
+            ):
+
                 raise ValueError(
                     f"Invalid sentence at line {line_number}."
                 )
 
-            # Remove leading and trailing whitespaces.
+            # Normalize whitespace around the sentence.
             sentence = sentence.strip()
 
             # ------------------------------------------------
             # Validate grammaticality label
             # ------------------------------------------------
 
-            label = row.get("label")
+            label = row["label"]
 
             if not isinstance(label, str):
+
                 raise ValueError(
                     f"Invalid label at line {line_number}."
                 )
 
-            # Remove leading and trailing whitespaces.
-            # Convert to lowercase for consistency.
+            # Normalize labels.
             label = label.strip().lower()
 
-            # Check that the label is one of the expected values.
             if label not in LABEL_TO_SCORE:
+
                 raise ValueError(
-                    f"Unknown label '{label}' at line {line_number}."
+                    f"Unknown label '{label}' "
+                    f"at line {line_number}."
                 )
 
+            # Convert the categorical label into a numerical score.
             score = LABEL_TO_SCORE[label]
 
             # ------------------------------------------------
             # Read optional metadata
             # ------------------------------------------------
 
-            # Metadata is optional for the model.
-            # It contains error annotations and learner information.
-
-            meta = row.get("meta", {})
-
-            if meta is None:
-                meta = {}
-
-            if not isinstance(meta, dict):
-                raise ValueError(
-                    f"Invalid metadata at line {line_number}."
-                )
+            # Metadata is retained for analysis but is not
+            # passed to ModernBERT or SVR.
+            meta = row.get("meta", None)
 
             # ------------------------------------------------
-            # Store normalized representation
+            # Store standardized representation
             # ------------------------------------------------
 
             rows.append({
@@ -183,22 +226,18 @@ def superlim_loader(path, min_examples=10):
                 "label": label,
                 "score": score,
                 "meta": meta
+
             })
 
     # --------------------------------------------------------
     # Validate dataset size
     # --------------------------------------------------------
 
-    if not rows:
-        raise ValueError(
-            f"No valid examples found in {path}."
-        )
-
-    # Ensure that the dataset contains enough examples.
     if len(rows) < min_examples:
+
         raise ValueError(
             f"Only {len(rows)} valid examples were found. "
-            f"At least {min_examples} examples are required."
+            f"At least {min_examples} are required."
         )
 
     # --------------------------------------------------------
@@ -215,8 +254,16 @@ def superlim_loader(path, min_examples=10):
         for row in rows
     )
 
-    print(f"Loaded examples: {len(rows)}")
-    print(f"Correct: {correct_count}")
-    print(f"Incorrect: {incorrect_count}")
+    print(
+        f"Loaded examples: {len(rows)}"
+    )
+
+    print(
+        f"Correct: {correct_count}"
+    )
+
+    print(
+        f"Incorrect: {incorrect_count}"
+    )
 
     return rows

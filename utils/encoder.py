@@ -1,25 +1,12 @@
+
 """
 MODERNBERT ENCODER AND EMBEDDING EXTRACTION
 
-This module contains shared functionality for loading
-ModernBERT and converting sentences into numerical embeddings.
+Shared functionality for loading ModernBERT and converting
+sentences into numerical embeddings.
 
-The encoder is used as a frozen feature extractor.
-
-It is shared between:
-    - train_scala.py
-    - predict_scala.py
-    - evaluate_scala.py
-
-Only sentence text is passed to the encoder.
-
-Labels and dataset-specific metadata are excluded.
+Used by both ScaLA and SuperLim.
 """
-
-
-# ============================================================
-# 1. IMPORT LIBRARIES
-# ============================================================
 
 import torch
 
@@ -30,7 +17,7 @@ from transformers import (
     AutoModel
 )
 
-from utils.config import (
+from config.common_config import (
     MODEL_NAME,
     MAX_LENGTH,
     BATCH_SIZE,
@@ -39,51 +26,42 @@ from utils.config import (
 
 
 # ============================================================
-# 2. LOAD MODERNBERT
+# 1. LOAD MODERNBERT
 # ============================================================
 
 def load_encoder():
     """
     Load the pretrained ModernBERT tokenizer and encoder.
 
-    The tokenizer converts sentences into tokens.
-
-    The encoder generates contextual token representations.
-
-    The encoder is not fine-tuned. It is used as a frozen
-    feature extractor.
+    ModernBERT is used as a frozen feature extractor.
 
     Returns:
         tokenizer:
-            Pretrained ModernBERT tokenizer.
+            Pretrained tokenizer.
 
         model:
-            ModernBERT encoder in evaluation mode.
+            Encoder in evaluation mode.
     """
 
     print(f"Loading encoder: {MODEL_NAME}")
 
-    # Load the pretrained tokenizer.
     tokenizer = AutoTokenizer.from_pretrained(
         MODEL_NAME
     )
 
-    # Load the pretrained encoder.
     model = AutoModel.from_pretrained(
         MODEL_NAME
     )
 
-    # Move the encoder to the selected device.
     model = model.to(DEVICE)
 
-    # Disable training-specific behavior such as dropout.
     model.eval()
 
     return tokenizer, model
 
 
 # ============================================================
-# 3. EXTRACT SENTENCE EMBEDDINGS
+# 2. EXTRACT SENTENCE EMBEDDINGS
 # ============================================================
 
 @torch.no_grad()
@@ -96,13 +74,8 @@ def embed(
     """
     Convert sentences into ModernBERT embeddings.
 
-    Each sentence is tokenized and passed through ModernBERT.
-
-    Mean pooling is applied over the real tokens only.
+    Mean pooling is applied over real tokens only.
     Padding tokens are excluded using the attention mask.
-
-    This is the same embedding approach used during training
-    and prediction.
 
     Parameters:
         texts:
@@ -118,7 +91,7 @@ def embed(
             Number of sentences processed simultaneously.
 
     Returns:
-        NumPy array containing one embedding per sentence.
+        NumPy array containing sentence embeddings.
     """
 
     # --------------------------------------------------------
@@ -126,23 +99,21 @@ def embed(
     # --------------------------------------------------------
 
     if not texts:
+
         raise ValueError(
             "No sentences were provided for embedding."
         )
 
     if batch_size < 1:
+
         raise ValueError(
             "Batch size must be at least 1."
         )
-
-    # Store embeddings from each batch.
-    embeddings = []
 
     # --------------------------------------------------------
     # Tokenization
     # --------------------------------------------------------
 
-    # Tokenize each batch and pad sentences to equal length.
     def collate(batch):
 
         return tokenizer(
@@ -157,12 +128,13 @@ def embed(
     # Create batches
     # --------------------------------------------------------
 
-    # Divide the input sentences into manageable batches.
     loader = DataLoader(
         texts,
         batch_size=batch_size,
         collate_fn=collate
     )
+
+    embeddings = []
 
     # --------------------------------------------------------
     # Generate embeddings
@@ -170,14 +142,12 @@ def embed(
 
     for batch in loader:
 
-        # Move tokenized inputs to the selected device.
         input_ids = batch["input_ids"].to(DEVICE)
 
         attention_mask = batch["attention_mask"].to(
             DEVICE
         )
 
-        # Extract contextual token representations.
         outputs = model(
             input_ids=input_ids,
             attention_mask=attention_mask
@@ -185,8 +155,6 @@ def embed(
 
         hidden_states = outputs.last_hidden_state.float()
 
-        # Expand the attention mask to match the
-        # embedding dimensions.
         mask = attention_mask.unsqueeze(-1).float()
 
         # Mean pooling over non-padding tokens.
@@ -195,7 +163,6 @@ def embed(
             / mask.sum(dim=1).clamp(min=1e-9)
         )
 
-        # Store embeddings on CPU to reduce GPU memory usage.
         embeddings.append(
             sentence_embeddings.cpu()
         )
@@ -204,7 +171,6 @@ def embed(
     # Combine batches
     # --------------------------------------------------------
 
-    # Combine all batches into one NumPy array.
     return torch.cat(
         embeddings,
         dim=0

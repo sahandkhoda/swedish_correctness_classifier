@@ -1,39 +1,30 @@
+
 """
 SWEDISH GRAMMATICALITY PREDICTION - SCALA
 
-Loads a trained SVR model and predicts grammaticality
-scores for Swedish sentences.
-
 Prediction pipeline:
 
-    1. Load the pretrained ModernBERT encoder.
-    2. Extract sentence embeddings.
-    3. Load the trained ScaLA SVR pipeline.
-    4. Predict continuous grammaticality scores.
-    5. Clip scores to the range [0, 1].
+    1. Load the ScaLA input Parquet file.
+    2. Validate sentence text and optional IDs.
+    3. Load ModernBERT.
+    4. Extract sentence embeddings.
+    5. Load the trained SVR pipeline.
+    6. Generate grammaticality scores.
+    7. Convert scores into binary classifications.
+    8. Save predictions as JSONL.
 
-Standalone prediction:
+Input:
+    Parquet (.parquet)
 
-    1. Read sentences from a JSONL file.
-    2. Generate predictions using predict_texts().
-    3. Convert scores into binary predictions.
-    4. Save predictions as JSONL.
+Expected input fields:
+    text (required)
+    id (optional)
 
-The predict_texts() function is shared with evaluate_scala.py.
+Output:
+    JSONL (.jsonl)
 
-This ensures that standalone prediction and evaluation
-use exactly the same prediction implementation.
-
-Score interpretation:
-    0.0 = Incorrect
-    1.0 = Correct
-
-Classification threshold:
-    Score >= 0.5 = Correct
-    Score <  0.5 = Incorrect
-
-The corruption_type field is not required during prediction.
-It is dataset metadata, not a model feature.
+The prediction pipeline is shared with evaluate_scala.py
+through predict_texts().
 """
 
 
@@ -44,18 +35,21 @@ It is dataset metadata, not a model feature.
 from pathlib import Path
 
 import numpy as np
-import json
-import argparse
+import pandas as pd
 import joblib
+import argparse
+import json
 
-# Shared configuration.
-from utils.config import (
+from config.common_config import (
     ROOT_DIR,
-    OUTPUT_MODEL,
-    OUTPUT_SCORES,
     BATCH_SIZE,
     MIN_SCORE,
-    MAX_SCORE,
+    MAX_SCORE
+)
+
+from config.scala_config import (
+    MODEL,
+    OUTPUT_SCORES,
     SCORE_THRESHOLD
 )
 
@@ -67,20 +61,12 @@ from utils.encoder import (
 
 
 # ============================================================
-# 2. DEFAULT MODEL PATH
-# ============================================================
-
-# The default SVR model produced by train_scala.py.
-DEFAULT_MODEL = OUTPUT_MODEL
-
-
-# ============================================================
-# 3. SHARED PREDICTION FUNCTION
+# 2. SHARED PREDICTION FUNCTION
 # ============================================================
 
 def predict_texts(
     texts,
-    model_path=DEFAULT_MODEL,
+    model_path=MODEL,
     batch_size=BATCH_SIZE
 ):
     """
@@ -133,9 +119,7 @@ def predict_texts(
     # Load ModernBERT
     # --------------------------------------------------------
 
-    print(
-        "\nLoading ModernBERT..."
-    )
+    print("\nLoading ModernBERT...")
 
     tokenizer, encoder = load_encoder()
 
@@ -143,10 +127,10 @@ def predict_texts(
     # Extract sentence embeddings
     # --------------------------------------------------------
 
-    print(
-        "\nExtracting sentence embeddings..."
-    )
+    print("\nExtracting sentence embeddings...")
 
+    # Convert sentences into the same embeddings
+    # used during training.
     embeddings = embed(
         texts,
         tokenizer,
@@ -162,14 +146,13 @@ def predict_texts(
 
     # Resolve relative model paths from the project root.
     if not model_path.is_absolute():
-
         model_path = ROOT_DIR / model_path
 
     # Ensure that the requested model exists.
     if not model_path.is_file():
 
         raise FileNotFoundError(
-            f"Trained model not found: {model_path}\n"
+            f"Trained ScaLA model not found: {model_path}\n"
             "Run train_scala.py before prediction."
         )
 
@@ -177,29 +160,22 @@ def predict_texts(
         f"\nLoading trained model: {model_path.name}"
     )
 
-    # Load the complete pipeline.
-    # This includes StandardScaler and SVR.
-    regressor = joblib.load(
-        model_path
-    )
+    # Load the complete StandardScaler + SVR pipeline.
+    regressor = joblib.load(model_path)
 
     # --------------------------------------------------------
     # Generate predictions
     # --------------------------------------------------------
 
-    print(
-        "\nPredicting grammaticality scores..."
-    )
+    print("\nPredicting grammaticality scores...")
 
-    predictions = regressor.predict(
-        embeddings
-    )
+    predictions = regressor.predict(embeddings)
 
     # --------------------------------------------------------
-    # Clip predictions
+    # Clip prediction scores
     # --------------------------------------------------------
 
-    # SVR is a regression model and can produce values
+    # SVR is a regression model and can produce predictions
     # outside the intended grammaticality score range.
     #
     # Restrict all predictions to [0, 1].
@@ -213,16 +189,28 @@ def predict_texts(
 
 
 # ============================================================
-# 4. LOAD INPUT DATA
+# 3. LOAD INPUT DATA
 # ============================================================
 
 def load_input(path):
     """
-    Read and validate a JSONL input file.
+    Read and validate a Parquet input file.
 
     Expected format:
 
-        {"id": 1, "text": "Swedish sentence."}
+        text
+        id (optional)
+
+    Required fields:
+        text
+
+    Optional fields:
+        id
+
+    Labels and corruption metadata are not required
+    because this function is used for prediction.
+
+    If no ID column exists, IDs are generated automatically.
 
     Returns:
         List of validated input dictionaries.
@@ -237,92 +225,133 @@ def load_input(path):
             f"Input file not found: {path}"
         )
 
+    # --------------------------------------------------------
+    # Validate file format
+    # --------------------------------------------------------
+
+    if path.suffix.lower() != ".parquet":
+
+        raise ValueError(
+            "ScaLA prediction input must be a Parquet file "
+            "(.parquet)."
+        )
+
+    # --------------------------------------------------------
+    # Read Parquet file
+    # --------------------------------------------------------
+
+    try:
+
+        dataframe = pd.read_parquet(path)
+
+    except ImportError as error:
+
+        raise ImportError(
+            "A Parquet engine is required to read the dataset.\n"
+            "Install using: pip install pyarrow"
+        ) from error
+
+    except Exception as error:
+
+        raise RuntimeError(
+            f"Could not read Parquet input file: {path}"
+        ) from error
+
+    # --------------------------------------------------------
+    # Validate required fields
+    # --------------------------------------------------------
+
+    if "text" not in dataframe.columns:
+
+        raise ValueError(
+            "Missing required 'text' column in Parquet file.\n"
+            f"Available columns: {dataframe.columns.tolist()}"
+        )
+
     rows = []
 
     identifiers = set()
 
     # --------------------------------------------------------
-    # Read JSONL file
+    # Validate individual examples
     # --------------------------------------------------------
 
-    with open(
-        path,
-        "r",
-        encoding="utf-8"
-    ) as file:
+    for row_number, (_, row) in enumerate(
+        dataframe.iterrows(),
+        start=1
+    ):
 
-        for line_number, line in enumerate(
-            file,
-            start=1
+        # ----------------------------------------------------
+        # Validate sentence
+        # ----------------------------------------------------
+
+        sentence = row["text"]
+
+        if (
+            not isinstance(sentence, str)
+            or not sentence.strip()
         ):
 
-            # Ignore empty lines.
-            if not line.strip():
-                continue
-
-            # Parse each line as an individual JSON object.
-            try:
-
-                row = json.loads(line)
-
-            except json.JSONDecodeError as error:
-
-                raise ValueError(
-                    f"Invalid JSON at line {line_number}."
-                ) from error
-
-            # Every record must have an identifier.
-            if (
-                not isinstance(row, dict)
-                or "id" not in row
-            ):
-
-                raise ValueError(
-                    f"Missing or invalid 'id' at line {line_number}."
-                )
-
-            # Ensure that the sentence is represented as a string.
-            if not isinstance(
-                row.get("text"),
-                str
-            ):
-
-                raise ValueError(
-                    f"Missing or invalid 'text' at line {line_number}."
-                )
-
-            # Remove leading and trailing whitespace.
-            text = row["text"].strip()
-
-            if not text:
-
-                raise ValueError(
-                    f"Empty sentence at line {line_number}."
-                )
-
-            # Convert IDs to strings for consistent matching.
-            identifier = str(
-                row["id"]
+            raise ValueError(
+                f"Invalid or empty sentence at row {row_number}."
             )
 
-            # Prevent duplicate IDs.
-            if identifier in identifiers:
+        # Remove leading and trailing whitespace.
+        sentence = sentence.strip()
+
+        # ----------------------------------------------------
+        # Read or generate ID
+        # ----------------------------------------------------
+
+        # Preserve the original ID if the dataset contains one.
+        # Otherwise, generate a sequential ID.
+        if "id" in dataframe.columns:
+
+            original_id = row["id"]
+
+            if pd.isna(original_id):
 
                 raise ValueError(
-                    f"Duplicate ID at line {line_number}: "
-                    f"{identifier}"
+                    f"Missing ID at row {row_number}."
                 )
 
-            identifiers.add(identifier)
+            identifier = str(original_id)
 
-            # Store only the ID and validated sentence.
-            rows.append({
+        else:
 
-                "id": identifier,
+            identifier = str(row_number)
 
-                "text": text
+        # ----------------------------------------------------
+        # Validate ID
+        # ----------------------------------------------------
 
-            })
+        if not identifier.strip():
+
+            raise ValueError(
+                f"Invalid ID at row {row_number}."
+            )
+
+        # Prevent duplicate IDs.
+        if identifier in identifiers:
+
+            raise ValueError(
+                f"Duplicate ID at row {row_number}: "
+                f"{identifier}"
+            )
+
+        identifiers.add(identifier)
+
+        # ----------------------------------------------------
+        # Store validated record
+        # ----------------------------------------------------
+
+        rows.append({
+
+            "id": identifier,
+
+            "text": sentence
+
+        })
 
     # --------------------------------------------------------
     # Validate dataset
@@ -331,24 +360,26 @@ def load_input(path):
     if not rows:
 
         raise ValueError(
-            "The input file contains no valid sentences."
+            "The input Parquet file contains no valid sentences."
         )
+
+    print(f"\nLoaded examples: {len(rows)}")
 
     return rows
 
 
 # ============================================================
-# 5. STANDALONE PREDICTION FUNCTION
+# 4. STANDALONE PREDICTION FUNCTION
 # ============================================================
 
 def predict(
     input_path,
-    output_path,
-    model_path=DEFAULT_MODEL,
+    output_path=OUTPUT_SCORES,
+    model_path=MODEL,
     batch_size=BATCH_SIZE
 ):
     """
-    Generate grammaticality predictions from a JSONL file.
+    Generate grammaticality predictions from a Parquet file.
 
     Uses predict_texts() for the actual prediction pipeline.
 
@@ -361,7 +392,7 @@ def predict(
 
     Parameters:
         input_path:
-            JSONL file containing sentence IDs and text.
+            Parquet file containing sentence text and optional IDs.
 
         output_path:
             Destination for the prediction JSONL file.
@@ -377,13 +408,9 @@ def predict(
     # Load input sentences
     # --------------------------------------------------------
 
-    print(
-        "\nLoading input data..."
-    )
+    print("\nLoading input data...")
 
-    rows = load_input(
-        input_path
-    )
+    rows = load_input(input_path)
 
     # Extract sentences while preserving their original order.
     texts = [
@@ -391,9 +418,7 @@ def predict(
         for row in rows
     ]
 
-    print(
-        f"Loaded sentences: {len(texts)}"
-    )
+    print(f"Loaded sentences: {len(texts)}")
 
     # --------------------------------------------------------
     # Generate predictions
@@ -466,17 +491,9 @@ def predict(
     # Display results
     # --------------------------------------------------------
 
-    print(
-        "\nPrediction completed."
-    )
-
-    print(
-        f"Predictions saved to: {output_path}"
-    )
-
-    print(
-        f"Number of predictions: {len(predictions)}"
-    )
+    print("\nPrediction completed.")
+    print(f"Predictions saved to: {output_path}")
+    print(f"Number of predictions: {len(predictions)}")
 
     # Display the predicted class distribution.
     print(
@@ -491,7 +508,7 @@ def predict(
 
 
 # ============================================================
-# 6. COMMAND-LINE INTERFACE
+# 5. COMMAND-LINE INTERFACE
 # ============================================================
 
 if __name__ == "__main__":
@@ -501,11 +518,11 @@ if __name__ == "__main__":
         description="Predict Swedish grammaticality using ScaLA."
     )
 
-    # Input JSONL file containing sentence IDs and text.
+    # Input Parquet file containing sentence text and optional IDs.
     parser.add_argument(
         "--input",
         required=True,
-        help="Input JSONL file containing id and text."
+        help="Input Parquet file containing text and optional id."
     )
 
     # Destination for generated predictions.
@@ -518,7 +535,7 @@ if __name__ == "__main__":
     # Allow a custom trained model path.
     parser.add_argument(
         "--model",
-        default=str(DEFAULT_MODEL),
+        default=str(MODEL),
         help="Path to the trained ScaLA SVR pipeline."
     )
 
