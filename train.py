@@ -258,7 +258,7 @@ def train():
     # Load official development dataset
     # --------------------------------------------------------
 
-    print("\Loading SuperLim development dataset...")
+    print("\nLoading SuperLim development dataset...")
 
     dev_rows = superlim_loader(
         DEV_FILE

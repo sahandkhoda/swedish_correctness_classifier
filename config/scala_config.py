@@ -36,7 +36,7 @@ TEST_FILE = (
 # ============================================================
 
 MODEL = (
-    ROOT_DIR / "svr" / "svr.joblib_scala"
+    ROOT_DIR / "svr" / "svr_scala.joblib"
 )
 
 

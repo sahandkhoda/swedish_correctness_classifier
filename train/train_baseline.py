@@ -16,7 +16,7 @@ The training pipeline consists of two components:
 ModernBERT is used as a feature extractor. Its pretrained weights
 are not fine-tuned during SVR training.
 
-The trained regression pipeline is saved as svr.joblib_baseline.
+The trained regression pipeline is saved as svr_baseline.joblib.
 """
 
 """
@@ -252,7 +252,7 @@ regressor.fit(X, y)
 #
 # ModernBERT is loaded separately in predict.py.
 
-joblib.dump(regressor, "svr.joblib_baseline")
+joblib.dump(regressor, "svr_baseline.joblib")
 
 
 # ============================================================
@@ -262,4 +262,4 @@ joblib.dump(regressor, "svr.joblib_baseline")
 # Print a confirmation that training has finished.
 # This also makes it easy to verify how many examples were used.
 
-print(f"Trained on {len(rows)} examples and saved svr.joblib_baseline")
+print(f"Trained on {len(rows)} examples and saved svr_baseline.joblib")

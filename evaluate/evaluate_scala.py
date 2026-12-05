@@ -27,7 +27,7 @@ This avoids duplicating functionality.
 ============================================================
 
 Test examples: 2048
-Model: svr.joblib_scala
+Model: svr_scala.joblib
 Classification threshold: 0.5
 F-beta: 1.0
 

@@ -92,7 +92,7 @@ TEST_FILE = (
 # ============================================================
 
 OUTPUT_MODEL = (
-    ROOT_DIR / "svr" / "svr.joblib_scala"
+    ROOT_DIR / "svr" / "svr_scala.joblib"
 )
 
 
@@ -136,7 +136,7 @@ SUPERLIM_TEST_FILE = (
 
 # Keep SuperLim's original model filename.
 SUPERLIM_MODEL = (
-    ROOT_DIR / "svr" / "svr.joblib_superlim"
+    ROOT_DIR / "svr" / "svr_superlim.joblib"
 )
 
 

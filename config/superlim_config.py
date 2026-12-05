@@ -34,7 +34,7 @@ TEST_FILE = (
 # ============================================================
 
 MODEL = (
-    ROOT_DIR / "svr" / "svr.joblib_superlim"
+    ROOT_DIR / "svr" / "svr_superlim.joblib"
 )
 
 

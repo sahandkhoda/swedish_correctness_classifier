@@ -28,7 +28,7 @@ This avoids duplicating functionality.
 ============================================================
 
 Test examples: 4371
-Model: svr.joblib_superlim
+Model: svr_superlim.joblib
 Classification threshold: 0.5
 F-beta: 1
 
