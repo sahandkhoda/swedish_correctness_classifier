@@ -71,6 +71,11 @@ from config.superlim_config import (
     SCORE_THRESHOLD
 )
 
+# Import the SuperLim prediction implementation directly.
+from predict_dir.predict_superlim import (
+    predict_texts
+)
+
 # Dataset-specific loader.
 from utils.data_loader.superlim_loader import (
     superlim_loader
@@ -79,11 +84,6 @@ from utils.data_loader.superlim_loader import (
 # Shared evaluation metrics.
 from utils.calculate_metrics import (
     calculate_metrics
-)
-
-# Import the SuperLim prediction implementation directly.
-from predict_dir.predict_superlim import (
-    predict_texts
 )
 
 from utils.save_predictions import (

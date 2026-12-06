@@ -1,10 +1,9 @@
-
 """
 SWEDISH GRAMMATICALITY PREDICTION - SCALA
 
 Prediction pipeline:
 
-    1. Load ScaLA Parquet input.
+    1. Load ScaLA Parquet input using scala_prediction_loader().
     2. Validate sentence text and IDs.
     3. Extract ModernBERT embeddings.
     4. Load the trained SVR pipeline.
@@ -13,6 +12,7 @@ Prediction pipeline:
     7. Convert scores into binary classifications.
     8. Save predictions as JSONL.
 """
+
 
 # ============================================================
 # 1. IMPORT LIBRARIES
@@ -23,7 +23,6 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import joblib
 
 from config.common_config import (
@@ -43,6 +42,10 @@ from utils.directories import ROOT_DIR
 from utils.encoder import (
     load_encoder,
     embed
+)
+
+from utils.data_loader.scala_loader import (
+    scala_prediction_loader
 )
 
 from utils.save_predictions import (
@@ -69,22 +72,6 @@ def predict_texts(
     Returns:
         NumPy array containing predicted scores in [0, 1].
     """
-
-    # --------------------------------------------------------
-    # Validate input
-    # --------------------------------------------------------
-
-    if not texts:
-
-        raise ValueError(
-            "No sentences were provided for prediction."
-        )
-
-    if batch_size < 1:
-
-        raise ValueError(
-            "Batch size must be at least 1."
-        )
 
     # --------------------------------------------------------
     # Load ModernBERT
@@ -126,9 +113,7 @@ def predict_texts(
             "Run training before prediction."
         )
 
-    print(
-        f"\nLoading trained model: {model_path.name}"
-    )
+    print(f"\nLoading trained model: {model_path.name}")
 
     # Load the complete StandardScaler + SVR pipeline.
     regressor = joblib.load(model_path)
@@ -158,158 +143,7 @@ def predict_texts(
 
 
 # ============================================================
-# 3. LOAD INPUT DATA
-# ============================================================
-
-def load_input(path):
-    """
-    Read and validate a ScaLA Parquet input file.
-
-    Required:
-        text
-
-    Optional:
-        id
-
-    If no ID exists, sequential IDs are generated.
-    """
-
-    path = Path(path)
-
-    if not path.is_file():
-
-        raise FileNotFoundError(
-            f"Input file not found: {path}"
-        )
-
-    # --------------------------------------------------------
-    # Validate file format
-    # --------------------------------------------------------
-
-    if path.suffix.lower() != ".parquet":
-
-        raise ValueError(
-            "ScaLA prediction input must be a Parquet file."
-        )
-
-    # --------------------------------------------------------
-    # Read Parquet file
-    # --------------------------------------------------------
-
-    try:
-
-        dataframe = pd.read_parquet(path)
-
-    except ImportError as error:
-
-        raise ImportError(
-            "A Parquet engine is required.\n"
-            "Install it using: pip install pyarrow"
-        ) from error
-
-    except Exception as error:
-
-        raise RuntimeError(
-            f"Could not read Parquet input file: {path}"
-        ) from error
-
-    # --------------------------------------------------------
-    # Validate required columns
-    # --------------------------------------------------------
-
-    if "text" not in dataframe.columns:
-
-        raise ValueError(
-            "Missing required 'text' column.\n"
-            f"Available columns: {dataframe.columns.tolist()}"
-        )
-
-    rows = []
-
-    identifiers = set()
-
-    # --------------------------------------------------------
-    # Validate individual examples
-    # --------------------------------------------------------
-
-    for row_number, (_, row) in enumerate(
-        dataframe.iterrows(),
-        start=1
-    ):
-
-        sentence = row["text"]
-
-        if (
-            not isinstance(sentence, str)
-            or not sentence.strip()
-        ):
-
-            raise ValueError(
-                f"Invalid or empty sentence at row {row_number}."
-            )
-
-        sentence = sentence.strip()
-
-        # ----------------------------------------------------
-        # Read or generate ID
-        # ----------------------------------------------------
-
-        if "id" in dataframe.columns:
-
-            original_id = row["id"]
-
-            if pd.isna(original_id):
-
-                raise ValueError(
-                    f"Missing ID at row {row_number}."
-                )
-
-            identifier = str(original_id)
-
-        else:
-
-            identifier = str(row_number)
-
-        # ----------------------------------------------------
-        # Validate ID
-        # ----------------------------------------------------
-
-        if not identifier.strip():
-
-            raise ValueError(
-                f"Invalid ID at row {row_number}."
-            )
-
-        if identifier in identifiers:
-
-            raise ValueError(
-                f"Duplicate ID at row {row_number}: {identifier}"
-            )
-
-        identifiers.add(identifier)
-
-        rows.append({
-            "id": identifier,
-            "text": sentence
-        })
-
-    # --------------------------------------------------------
-    # Validate dataset
-    # --------------------------------------------------------
-
-    if not rows:
-
-        raise ValueError(
-            "The input Parquet file contains no valid sentences."
-        )
-
-    print(f"\nLoaded examples: {len(rows)}")
-
-    return rows
-
-
-# ============================================================
-# 4. STANDALONE PREDICTION FUNCTION
+# 3. STANDALONE PREDICTION FUNCTION
 # ============================================================
 
 def predict(
@@ -320,6 +154,10 @@ def predict(
 ):
     """
     Generate grammaticality predictions from a Parquet file.
+
+    Uses:
+        scala_prediction_loader() for input loading.
+        predict_texts() for the actual prediction pipeline.
 
     Saves:
         id
@@ -333,11 +171,11 @@ def predict(
 
     print("\nLoading input data...")
 
-    rows = load_input(input_path)
+    # Use the shared ScaLA prediction loader.
+    rows = scala_prediction_loader(input_path)
 
-    texts = [
-        row["text"] for row in rows
-    ]
+    # Extract sentences while preserving their original order.
+    texts = [row["text"] for row in rows]
 
     print(f"Loaded sentences: {len(texts)}")
 
@@ -350,6 +188,21 @@ def predict(
         model_path,
         batch_size
     )
+
+    # --------------------------------------------------------
+    # Validate predictions
+    # --------------------------------------------------------
+
+    if len(predictions) != len(rows):
+        raise ValueError(
+            "Number of predictions does not match "
+            "the number of input sentences."
+        )
+
+    if not np.all(np.isfinite(predictions)):
+        raise ValueError(
+            "Predictions contain invalid values."
+        )
 
     # --------------------------------------------------------
     # Convert scores into binary classifications
@@ -384,7 +237,7 @@ def predict(
 
 
 # ============================================================
-# 5. COMMAND-LINE INTERFACE
+# 4. COMMAND-LINE INTERFACE
 # ============================================================
 
 if __name__ == "__main__":

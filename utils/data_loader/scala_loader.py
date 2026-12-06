@@ -1,4 +1,3 @@
-
 """
 DATA LOADING AND VALIDATION: SCALA
 
@@ -7,13 +6,15 @@ Swedish grammaticality dataset.
 
 The dataset is provided in Parquet format.
 
-The loader:
-    1. Reads the Parquet file.
-    2. Validates required fields.
-    3. Validates sentences and grammaticality labels.
-    4. Converts labels into numerical scores.
-    5. Validates corruption metadata.
-    6. Calculates dataset statistics.
+This module provides two loaders:
+
+1. scala_loader():
+   Loads labelled ScaLA data for training and evaluation.
+
+2. scala_prediction_loader():
+   Loads unlabelled ScaLA input data for prediction.
+
+The loaders share the same module but serve different purposes.
 """
 
 
@@ -43,7 +44,7 @@ LABEL_TO_SCORE = {
     "correct": 1.0
 }
 
-# Required fields in the ScaLA dataset.
+# Required fields in the labelled ScaLA dataset.
 #
 # corruption_type is optional because correct sentences
 # can have a null corruption type.
@@ -53,6 +54,13 @@ REQUIRED_FIELDS = (
     "label"
 )
 
+# Required fields in prediction input files.
+# The ID column is optional.
+
+PREDICTION_REQUIRED_FIELDS = (
+    "text",
+)
+
 
 # ============================================================
 # 3. LOAD DATA: SCALA
@@ -60,7 +68,7 @@ REQUIRED_FIELDS = (
 
 def scala_loader(path, min_examples=10):
     """
-    Load and validate a ScaLA Parquet file.
+    Load and validate a labelled ScaLA Parquet file.
 
     Expected fields:
         text
@@ -122,7 +130,6 @@ def scala_loader(path, min_examples=10):
     ]
 
     if missing_fields:
-
         raise ValueError(
             f"Missing required ScaLA fields: {missing_fields}"
         )
@@ -229,29 +236,23 @@ def scala_loader(path, min_examples=10):
         # Only the text and score will be used by the model.
         # The corruption metadata is retained for analysis.
         rows.append({
-
             "text": sentence,
-
             "label": label,
-
             "score": score,
-
             "corruption_type": corruption_type
-
         })
+
 
     # --------------------------------------------------------
     # Validate dataset size
     # --------------------------------------------------------
 
     if not rows:
-
         raise ValueError(
             f"No valid examples found in {path}."
         )
 
     if len(rows) < min_examples:
-
         raise ValueError(
             f"Only {len(rows)} valid examples were found. "
             f"At least {min_examples} examples are required."
@@ -282,10 +283,182 @@ def scala_loader(path, min_examples=10):
     ):
 
         percentage = count / len(rows) * 100
+        print(f"  {corruption}: {count} ({percentage:.2f}%)")
 
-        print(
-            f"  {corruption}: {count} "
-            f"({percentage:.2f}%)"
+    return rows
+
+
+# ============================================================
+# 4. LOAD AND VALIDATE SCALA PREDICTION INPUT
+# ============================================================
+
+def scala_prediction_loader(path):
+    """
+    Load and validate an unlabelled ScaLA prediction Parquet file.
+
+    Expected fields:
+        text
+        id (optional)
+
+    Returns:
+        List of dictionaries containing:
+
+            id
+            text
+
+    If the ID column is missing, sequential IDs are generated.
+
+    IDs are converted to strings for consistent identification
+    when saving predictions.
+
+    Unlike scala_loader(), this function does not require
+    grammaticality labels.
+    """
+
+    path = Path(path)
+
+    # --------------------------------------------------------
+    # Validate file path
+    # --------------------------------------------------------
+
+    if not path.is_file():
+
+        raise FileNotFoundError(
+            f"Input file not found: {path}"
         )
+
+    # --------------------------------------------------------
+    # Validate file format
+    # --------------------------------------------------------
+
+    if path.suffix.lower() != ".parquet":
+
+        raise ValueError(
+            "ScaLA prediction input must be a Parquet file."
+        )
+
+    # --------------------------------------------------------
+    # Read Parquet file
+    # --------------------------------------------------------
+
+    try:
+        dataframe = pd.read_parquet(path)
+
+    except ImportError as error:
+        raise ImportError(
+            "A Parquet engine is required.\n"
+            "Install it using: pip install pyarrow"
+        ) from error
+
+    except Exception as error:
+        raise RuntimeError(
+            f"Could not read Parquet input file: {path}"
+        ) from error
+
+    # --------------------------------------------------------
+    # Validate required columns
+    # --------------------------------------------------------
+
+    missing_fields = [
+        field
+        for field in PREDICTION_REQUIRED_FIELDS
+        if field not in dataframe.columns
+    ]
+
+    if missing_fields:
+        raise ValueError(
+            f"Missing required ScaLA prediction fields: "
+            f"{missing_fields}\n"
+            f"Available columns: {dataframe.columns.tolist()}"
+        )
+
+    rows = []
+
+    identifiers = set()
+
+    # --------------------------------------------------------
+    # Validate individual examples
+    # --------------------------------------------------------
+
+    for row_number, (_, row) in enumerate(
+        dataframe.iterrows(),
+        start=1
+    ):
+
+        # ----------------------------------------------------
+        # Validate sentence
+        # ----------------------------------------------------
+
+        sentence = row["text"]
+
+        if (
+            not isinstance(sentence, str)
+            or not sentence.strip()
+        ):
+
+            raise ValueError(
+                f"Invalid or empty sentence at row {row_number}."
+            )
+
+        sentence = sentence.strip()
+
+        # ----------------------------------------------------
+        # Read or generate ID
+        # ----------------------------------------------------
+
+        if "id" in dataframe.columns:
+
+            original_id = row["id"]
+
+            if pd.isna(original_id):
+
+                raise ValueError(
+                    f"Missing ID at row {row_number}."
+                )
+
+            identifier = str(original_id)
+
+        else:
+
+            identifier = str(row_number)
+
+        # ----------------------------------------------------
+        # Validate ID
+        # ----------------------------------------------------
+
+        if not identifier.strip():
+
+            raise ValueError(
+                f"Invalid ID at row {row_number}."
+            )
+
+        if identifier in identifiers:
+
+            raise ValueError(
+                f"Duplicate ID at row {row_number}: {identifier}"
+            )
+
+        identifiers.add(identifier)
+
+        # ----------------------------------------------------
+        # Store validated representation
+        # ----------------------------------------------------
+
+        rows.append({
+            "id": identifier,
+            "text": sentence
+        })
+
+
+    # --------------------------------------------------------
+    # Validate dataset
+    # --------------------------------------------------------
+
+    if not rows:
+        raise ValueError(
+            "The input Parquet file contains no valid sentences."
+        )
+
+    print(f"\nLoaded examples: {len(rows)}")
 
     return rows

@@ -15,7 +15,7 @@ Prediction pipeline:
 
 Standalone prediction:
 
-    1. Read sentences from a JSONL file.
+    1. Load and validate input using superlim_prediction_loader().
     2. Generate predictions using predict_texts().
     3. Convert scores into binary classifications.
     4. Save predictions as JSONL.
@@ -45,12 +45,12 @@ Classification threshold:
 # 1. IMPORT LIBRARIES
 # ============================================================
 
+import argparse
+
 from pathlib import Path
 
 import numpy as np
 import joblib
-import argparse
-import json
 
 from config.common_config import (
     BATCH_SIZE,
@@ -71,9 +71,14 @@ from utils.encoder import (
     embed
 )
 
+from utils.data_loader.superlim_loader import (
+    superlim_prediction_loader
+)
+
 from utils.save_predictions import (
     save_predictions
 )
+
 
 # ============================================================
 # 2. SHARED PREDICTION FUNCTION
@@ -201,127 +206,7 @@ def predict_texts(
 
 
 # ============================================================
-# 3. LOAD INPUT DATA
-# ============================================================
-
-def load_input(path):
-    """
-    Read and validate a JSONL input file.
-
-    Expected format:
-
-        {"id": 1, "text": "Swedish sentence."}
-
-    Required fields:
-        id
-        text
-
-    Returns:
-        List of validated input dictionaries.
-    """
-
-    path = Path(path)
-
-    # Ensure that the specified input file exists.
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"Input file not found: {path}"
-        )
-
-    rows = []
-
-    identifiers = set()
-
-    # --------------------------------------------------------
-    # Read JSONL file
-    # --------------------------------------------------------
-
-    with open(
-        path,
-        "r",
-        encoding="utf-8"
-    ) as file:
-
-        for line_number, line in enumerate(file, start=1):
-
-            # Ignore empty lines.
-            if not line.strip():
-                continue
-
-            # Parse each line as an independent JSON object.
-            try:
-                row = json.loads(line)
-
-            except json.JSONDecodeError as error:
-                raise ValueError(
-                    f"Invalid JSON at line {line_number}."
-                ) from error
-
-            if not isinstance(row, dict):
-                raise ValueError(
-                    f"Expected a JSON object at line {line_number}."
-                )
-
-            # --------------------------------------------------------
-            # Validate ID
-            # --------------------------------------------------------
-
-            # Every record must have an identifier.
-            if ("id" not in row):
-                raise ValueError(
-                    f"Missing or invalid 'id' at line {line_number}."
-                )
-            
-            # Ensure that the sentence is represented as a string.
-            if not isinstance(row.get("text"), str):
-                raise ValueError(
-                    f"Missing or invalid 'text' at line {line_number}."
-                )            
-
-            # Convert IDs to strings for consistent matching.
-            id = str(row["id"])
-
-            # Prevent duplicate IDs.
-            if id in identifiers:
-                raise ValueError(
-                    f"Duplicate ID at line {line_number}: {id}"
-                )
-
-            # Store ID.
-            identifiers.add(id)
-
-            # --------------------------------------------------------
-            # Validate text
-            # --------------------------------------------------------
-
-            # Remove leading and trailing whitespace.
-            text = row["text"].strip()
-
-            if not text:
-                raise ValueError(
-                    f"Empty sentence at line {line_number}."
-                )            
-
-            # --------------------------------------------------------
-            # Store validated record
-            # --------------------------------------------------------
-
-            rows.append({
-                "id": id,
-                "text": text
-            })
-
-
-    if not rows:
-        raise ValueError(
-            "The input file contains no valid sentences."
-        )
-
-    return rows
-
-
-# ============================================================
-# 4. STANDALONE PREDICTION FUNCTION
+# 3. STANDALONE PREDICTION FUNCTION
 # ============================================================
 
 def predict(
@@ -333,9 +218,12 @@ def predict(
     """
     Generate grammaticality predictions from a JSONL file.
 
-    Uses predict_texts() for the actual prediction pipeline.
+    Uses:
+        superlim_prediction_loader() for input loading.
+        predict_texts() for the actual prediction pipeline.
 
     This function handles:
+
         1. Loading and validating input sentences.
         2. Generating predictions.
         3. Converting scores into binary classifications.
@@ -360,7 +248,9 @@ def predict(
     # --------------------------------------------------------
 
     print("\nLoading input data...")
-    rows = load_input(input_path)
+
+    # Use the shared SuperLim prediction loader.
+    rows = superlim_prediction_loader(input_path)
 
     # Extract sentences while preserving their original order.
     texts = [row["text"] for row in rows]
@@ -376,7 +266,25 @@ def predict(
         batch_size
     )
 
-    # Convert scores into binary classifications.
+    # --------------------------------------------------------
+    # Validate predictions
+    # --------------------------------------------------------
+
+    if len(predictions) != len(rows):
+        raise ValueError(
+            "Number of predictions does not match "
+            "the number of input sentences."
+        )
+
+    if not np.all(np.isfinite(predictions)):
+        raise ValueError(
+            "Predictions contain invalid values."
+        )
+
+    # --------------------------------------------------------
+    # Convert scores into binary classifications
+    # --------------------------------------------------------
+
     predicted_labels = np.where(
         predictions >= SCORE_THRESHOLD,
         "correct",
@@ -394,7 +302,6 @@ def predict(
         rows
     )
 
-
     # --------------------------------------------------------
     # Display results
     # --------------------------------------------------------
@@ -407,7 +314,7 @@ def predict(
 
 
 # ============================================================
-# 5. COMMAND-LINE INTERFACE
+# 4. COMMAND-LINE INTERFACE
 # ============================================================
 
 if __name__ == "__main__":
@@ -451,7 +358,6 @@ if __name__ == "__main__":
 
     # Validate batch size.
     if args.batch_size < 1:
-
         parser.error(
             "--batch-size must be at least 1."
         )

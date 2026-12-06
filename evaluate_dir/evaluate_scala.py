@@ -71,6 +71,11 @@ from config.scala_config import (
     SCORE_THRESHOLD
 )
 
+# Import the ScaLA prediction implementation directly.
+from predict_dir.predict_scala import (
+    predict_texts
+)
+
 # Dataset-specific loader.
 from utils.data_loader.scala_loader import (
     scala_loader
@@ -79,11 +84,6 @@ from utils.data_loader.scala_loader import (
 # Shared evaluation metrics.
 from utils.calculate_metrics import (
     calculate_metrics
-)
-
-# Import the ScaLA prediction implementation directly.
-from predict_dir.predict_scala import (
-    predict_texts
 )
 
 from utils.save_predictions import (
