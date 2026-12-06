@@ -71,6 +71,9 @@ from utils.encoder import (
     embed
 )
 
+from utils.save_predictions import (
+    save_predictions
+)
 
 # ============================================================
 # 2. SHARED PREDICTION FUNCTION
@@ -166,9 +169,7 @@ def predict_texts(
             "Run train_superlim.py before prediction."
         )
 
-    print(
-        f"\nLoading trained model: {model_path.name}"
-    )
+    print(f"\nLoading trained model: {model_path.name}")
 
     # Load the complete StandardScaler + SVR pipeline.
     regressor = joblib.load(model_path)
@@ -223,7 +224,6 @@ def load_input(path):
 
     # Ensure that the specified input file exists.
     if not path.is_file():
-
         raise FileNotFoundError(
             f"Input file not found: {path}"
         )
@@ -251,6 +251,7 @@ def load_input(path):
             # Parse each line as an independent JSON object.
             try:
                 row = json.loads(line)
+
             except json.JSONDecodeError as error:
                 raise ValueError(
                     f"Invalid JSON at line {line_number}."
@@ -260,6 +261,10 @@ def load_input(path):
                 raise ValueError(
                     f"Expected a JSON object at line {line_number}."
                 )
+
+            # --------------------------------------------------------
+            # Validate ID
+            # --------------------------------------------------------
 
             # Every record must have an identifier.
             if ("id" not in row):
@@ -273,6 +278,22 @@ def load_input(path):
                     f"Missing or invalid 'text' at line {line_number}."
                 )            
 
+            # Convert IDs to strings for consistent matching.
+            id = str(row["id"])
+
+            # Prevent duplicate IDs.
+            if id in identifiers:
+                raise ValueError(
+                    f"Duplicate ID at line {line_number}: {id}"
+                )
+
+            # Store ID.
+            identifiers.add(id)
+
+            # --------------------------------------------------------
+            # Validate text
+            # --------------------------------------------------------
+
             # Remove leading and trailing whitespace.
             text = row["text"].strip()
 
@@ -281,24 +302,12 @@ def load_input(path):
                     f"Empty sentence at line {line_number}."
                 )            
 
-            # Convert IDs to strings for consistent matching.
-            identifier = str(
-                row["id"]
-            )
+            # --------------------------------------------------------
+            # Store validated record
+            # --------------------------------------------------------
 
-            
-            # Prevent duplicate IDs.
-            if identifier in identifiers:
-                raise ValueError(
-                    f"Duplicate ID at line {line_number}: "
-                    f"{identifier}"
-                )
-
-            identifiers.add(identifier)
-
-            # Store validated record.
             rows.append({
-                "id": identifier,
+                "id": id,
                 "text": text
             })
 
@@ -350,17 +359,11 @@ def predict(
     # Load input sentences
     # --------------------------------------------------------
 
-    print(
-        "\nLoading input data..."
-    )
-
-    rows = load_input(
-        input_path
-    )
+    print("\nLoading input data...")
+    rows = load_input(input_path)
 
     # Extract sentences while preserving their original order.
     texts = [row["text"] for row in rows]
-
     print(f"Loaded sentences: {len(texts)}")
 
     # --------------------------------------------------------
@@ -373,10 +376,7 @@ def predict(
         batch_size
     )
 
-    # --------------------------------------------------------
-    # Convert scores into binary classifications
-    # --------------------------------------------------------
-
+    # Convert scores into binary classifications.
     predicted_labels = np.where(
         predictions >= SCORE_THRESHOLD,
         "correct",
@@ -387,46 +387,13 @@ def predict(
     # Save predictions
     # --------------------------------------------------------
 
-    output_path = Path(output_path)
-
-    # Create the output directory if necessary.
-    output_path.parent.mkdir(
-        parents=True,
-        exist_ok=True
+    save_predictions(
+        output_path,
+        predictions,
+        predicted_labels,
+        rows
     )
 
-    # Write one prediction record per line in JSONL format.
-    with open(
-        output_path,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        # Preserve the original IDs when pairing sentences
-        # with their corresponding predictions.
-        for row, score, label in zip(
-            rows,
-            predictions,
-            predicted_labels
-        ):
-
-            result = {
-
-                "id": row["id"],
-
-                "score": float(score),
-
-                "predicted_label": str(label)
-
-            }
-
-            # Convert the prediction into a JSON-compatible record.
-            file.write(
-                json.dumps(
-                    result,
-                    ensure_ascii=False
-                ) + "\n"
-            )
 
     # --------------------------------------------------------
     # Display results

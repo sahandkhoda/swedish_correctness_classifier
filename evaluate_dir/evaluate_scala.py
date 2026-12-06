@@ -53,7 +53,6 @@ Samples/minute:   506.80
 # ============================================================
 
 import argparse
-import json
 import time
 
 from pathlib import Path
@@ -87,6 +86,9 @@ from predict_dir.predict_scala import (
     predict_texts
 )
 
+from utils.save_predictions import (
+    save_predictions
+)
 
 # ============================================================
 # 2. MAIN EVALUATION FUNCTION
@@ -130,7 +132,6 @@ def evaluate(
             "Batch size must be at least 1."
         )
 
-
     # --------------------------------------------------------
     # Load test dataset
     # --------------------------------------------------------
@@ -144,7 +145,6 @@ def evaluate(
 
     print(f"\nTest examples: {number_of_examples}")
 
-
     # --------------------------------------------------------
     # Extract sentences and reference scores
     # --------------------------------------------------------
@@ -152,7 +152,6 @@ def evaluate(
     texts = [row["text"] for row in rows]
 
     y_true = np.array([row["score"] for row in rows], dtype=float)
-
 
     # --------------------------------------------------------
     # Generate predictions
@@ -178,7 +177,6 @@ def evaluate(
     # Calculate total prediction time.
     elapsed = time.perf_counter() - start_time
 
-
     # --------------------------------------------------------
     # Validate predictions
     # --------------------------------------------------------
@@ -194,7 +192,6 @@ def evaluate(
         raise ValueError(
             "Predictions contain invalid values."
         )
-
 
     # --------------------------------------------------------
     # Calculate evaluation metrics
@@ -216,45 +213,16 @@ def evaluate(
         "incorrect"
     )
 
-
     # --------------------------------------------------------
     # Save predictions
     # --------------------------------------------------------
 
-    output_path = Path(output_path)
-
-    # Create the output directory if necessary.
-    output_path.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    # ScaLa does not provide a stable ID in the source
-    # dataset, so generate an ID from the original row order.
-    # The same ordering is maintained in the output.
-    with open(
+    save_predictions(
         output_path,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        for index, (score, label) in enumerate(
-            zip(predictions, predicted_labels)
-        ):
-
-            result = {
-                "id": str(index),
-                "score": float(score),
-                "predicted_label": str(label)
-            }
-
-            file.write(
-                json.dumps(
-                    result,
-                    ensure_ascii=False
-                ) + "\n"
-            )
-
+        predictions,
+        predicted_labels,
+        rows
+    )
 
     # --------------------------------------------------------
     # Prediction performance
@@ -265,7 +233,6 @@ def evaluate(
         if elapsed > 0
         else float("inf")
     )
-
 
     # --------------------------------------------------------
     # Display evaluation results
@@ -278,7 +245,6 @@ def evaluate(
     print(f"Model: {Path(model_path).name}")
     print(f"Classification threshold: {SCORE_THRESHOLD}")
     print(f"F-beta: {BETA}")
-
 
     # --------------------------------------------------------
     # Evaluation metrics
@@ -295,7 +261,6 @@ def evaluate(
         else:
             print(f"{name.upper():<25}: Not available")
 
-
     # --------------------------------------------------------
     # Classification distribution
     # --------------------------------------------------------
@@ -304,7 +269,6 @@ def evaluate(
     print("-" * 45)
     print(f"Predicted correct  : {np.sum(predicted_labels == 'correct')}")
     print(f"Predicted incorrect: {np.sum(predicted_labels == 'incorrect')}")
-
 
     # --------------------------------------------------------
     # Display prediction performance

@@ -102,9 +102,7 @@ def superlim_loader(path, min_examples=2):
             f"SuperLim dataset not found: {path}"
         )
 
-    print(
-        f"\nLoading dataset: {path.name}"
-    )
+    print(f"\nLoading dataset: {path.name}")
 
     rows = []
 

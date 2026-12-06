@@ -19,7 +19,6 @@ Prediction pipeline:
 # ============================================================
 
 import argparse
-import json
 
 from pathlib import Path
 
@@ -44,6 +43,10 @@ from utils.directories import ROOT_DIR
 from utils.encoder import (
     load_encoder,
     embed
+)
+
+from utils.save_predictions import (
+    save_predictions
 )
 
 
@@ -362,37 +365,12 @@ def predict(
     # Save predictions
     # --------------------------------------------------------
 
-    output_path = Path(output_path)
-
-    output_path.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    with open(
+    save_predictions(
         output_path,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        for row, score, label in zip(
-            rows,
-            predictions,
-            predicted_labels
-        ):
-
-            result = {
-                "id": row["id"],
-                "score": float(score),
-                "predicted_label": str(label)
-            }
-
-            file.write(
-                json.dumps(
-                    result,
-                    ensure_ascii=False
-                ) + "\n"
-            )
+        predictions,
+        predicted_labels,
+        rows
+    )
 
     # --------------------------------------------------------
     # Display results
